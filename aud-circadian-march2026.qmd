@@ -1,0 +1,207 @@
+---
+title: "Circadian - revisions March 2026"
+author: "Alex Hughes"
+format: html
+---
+
+```{r}
+library(tidyverse)
+theme_set(theme_bw(base_size = 16))
+```
+
+# Data
+
+```{r}
+cleaned_filt_v2v4 <- readRDS("cleaned_filt_v2v4.rds")
+```
+
+# Need to make new outpatient figure
+
+Parts needed:
+Need to know inpatient/outpatient status for each day - rework M10L5 to get this
+Need wake outpatient/inpatient (wakedf)
+IV_h_df and IS_df
+
+```{r}
+M10L5_list_new <- lapply(cleaned_filt_v2v4, function(x){
+  
+x %>%
+  group_by(Date, hT = hour(Time)) %>%
+  reframe(hourly_mean = mean(Activity, na.rm = T), Activity, Time, outpatient, bkwd_week_counter) %>% # added outpatient to retain this label
+  distinct(Date, hT, hourly_mean, outpatient, bkwd_week_counter) %>%
+  group_by(Date) %>%
+  filter(n() >= 10) %>% # require 10 distinct hours/day to be eligible for M10, L5 measurement
+  mutate(rank = rank(hourly_mean, ties.method = "first")) %>%
+  arrange(Date, rank) %>%
+  mutate(max_rank = max(rank),
+         min_rank = min(rank)) %>%
+  filter(rank <= min_rank + 4 | rank > max_rank - 10) %>%
+  mutate(L5hours = rank <= min_rank + 4,
+         M10hours = rank > max_rank - 10) %>%
+  group_by(Date, M10hours) %>%
+  summarise(daily_mean = mean(hourly_mean, na.rm = T), daily_sd = sd(hourly_mean, na.rm = T), outpatient = mean(outpatient), bkwd_week_counter = mean(bkwd_week_counter)) %>% # retain outpatient, bkwd_week_counter labels
+  mutate(parameter = if_else(M10hours == TRUE, "M10", "L5")) %>%
+  ungroup() %>%
+  select(-M10hours) %>%
+  mutate(days_elapsed = as.numeric(Date - min(Date)))
+})
+
+for(i in 1:length(cleaned_filt_v2v4)){
+  M10L5_list_new[[i]]$PID <- names(cleaned_filt_v2v4)[i]
+}
+
+M10L5_df2 <- data.frame(do.call(rbind, M10L5_list_new)) 
+
+M10L5_df2$PID[M10L5_df2$PID == "59"] <- "59a"
+
+```
+
+```{r}
+M10L5df_wide <- M10L5_df2 %>%
+  pivot_wider(names_from = "parameter",
+              values_from = c("daily_mean", "daily_sd")) %>%
+  mutate(day = days_elapsed + 1) %>%
+  select(!days_elapsed) %>%
+  mutate(daily_RA = daily_mean_M10 - daily_mean_L5)
+
+# all the materials for the plot
+daily_df <- left_join(M10L5df_wide, wakedf, by = c("PID", "day"))
+IS_df
+IV_h_df
+```
+
+# Subset with inpt and outpt (_inout)
+
+```{r}
+daily_df_inout <- daily_df %>%
+  group_by(PID) %>%
+  filter(any(outpatient == 0)) %>%
+  mutate(last_day_inpt = max(day[outpatient == 0]),
+         univ_counter = day - last_day_inpt) %>%
+  mutate(outpatient = ifelse(outpatient == 0, 0, 1)) %>%
+  ungroup() %>%
+  group_by(outpatient) %>%
+  mutate(mean_m10_inpt = mean(daily_mean_M10[outpatient == 0], na.rm = T),
+         mean_m10_outpt = mean(daily_mean_M10[outpatient == 1], na.rm = T),
+         mean_m10 = ifelse(outpatient == 0, mean_m10_inpt, mean_m10_outpt)) %>%
+  mutate(mean_L5_inpt = mean(daily_mean_L5[outpatient == 0], na.rm = T),
+         mean_L5_outpt = mean(daily_mean_L5[outpatient == 1], na.rm = T),
+         mean_L5 = ifelse(outpatient == 0, mean_L5_inpt, mean_L5_outpt)) %>%
+  mutate(mean_RA_inpt = mean(daily_RA[outpatient == 0], na.rm = T),
+         mean_RA_outpt = mean(daily_RA[outpatient == 1], na.rm = T),
+         mean_RA = ifelse(outpatient == 0, mean_RA_inpt, mean_RA_outpt)) %>%
+  mutate(mean_wake_inpt = mean(waketime[outpatient == 0], na.rm = T),
+         mean_wake_outpt = mean(waketime[outpatient == 1], na.rm = T),
+         mean_wake = ifelse(outpatient == 0, mean_wake_inpt, mean_wake_outpt)) %>%
+  # remove summary values at the cutpoint
+  ungroup() %>%
+  group_by(PID, Date) %>%
+  mutate(across(
+    c(mean_m10, mean_L5, mean_RA, mean_wake),
+    ~ ifelse(n() == 1, .x, NA)))
+
+
+IS_inout <- IS_df %>%
+  group_by(PID) %>%
+  filter(any(outpatient == 0)) %>%
+  arrange(PID, bkwd_week_counter, outpatient) %>%
+  mutate(last_wk_inpt = max(bkwd_week_counter[outpatient == 0]),
+         univ_counter = bkwd_week_counter - last_wk_inpt) %>%
+  ungroup() %>%
+  group_by(outpatient) %>%
+  mutate(mean_IS_inpt = mean(IS[outpatient == 0], na.rm = T),
+         mean_IS_outpt = mean(IS[outpatient == 1], na.rm = T),
+         mean_IS = ifelse(outpatient == 0, mean_IS_inpt, mean_IS_outpt)) %>%
+  ungroup() %>%
+  group_by(PID, bkwd_week_counter) %>%
+  mutate(mean_IS_clean = ifelse(n() == 1, mean_IS, mean_IS_inpt)) # remove summary values at the cutpoint; use summaries for line
+
+IV_inout <- IV_h_df %>%
+  group_by(PID) %>%
+  filter(any(outpatient == 0)) %>%
+  arrange(PID, bkwd_week_counter, outpatient) %>%
+   mutate(last_wk_inpt = max(bkwd_week_counter[outpatient == 0]),
+         univ_counter = bkwd_week_counter - last_wk_inpt) %>%
+  ungroup() %>%
+  group_by(outpatient) %>%
+  mutate(mean_IV_inpt = mean(IV_hourly[outpatient == 0], na.rm = T),
+         mean_IV_outpt = mean(IV_hourly[outpatient == 1], na.rm = T),
+         mean_IV = ifelse(outpatient == 0, mean_IV_inpt, mean_IV_outpt)) %>%
+  ungroup() %>%
+  group_by(PID, bkwd_week_counter) %>%
+  mutate(mean_IV_clean = ifelse(n() == 1, mean_IV, mean_IV_inpt)) # remove summary values at the cutpoint; use summaries for line
+```
+
+# Plot
+
+Problem: The day/week counters count some discharge days/weeks in both outpt and inpt categories
+It's confusing in the summary-level data on the plots because there are shapes for both categories
+
+```{r}
+# daily measures
+m10plot <- ggplot(daily_df_inout, aes(x = univ_counter, y = daily_mean_M10))+
+  geom_line(aes(group = PID), alpha = 0.1)+
+  geom_point(inherit.aes = FALSE, aes(x = univ_counter, y = mean_m10, color = factor(outpatient)))+
+  scale_color_manual(values = c("black", "blue"), labels = c("Inpatient", "Outpatient"))+
+  coord_cartesian(xlim = c(-7, 30))+
+  geom_segment(x = 0.5, xend = 0.5, y = 0, yend = 750, linetype = "longdash", linewidth = 2.5)+
+  labs(y = "Mean of most active 10 h (M10)", x = "Study days aligned to discharge", color = "")+
+  annotate("text", x = 15, y = 750, label = "*", size = 10) 
+
+l5plot <- ggplot(daily_df_inout, aes(x = univ_counter, y = daily_mean_L5))+
+  geom_line(aes(group = PID), alpha = 0.1)+
+  geom_point(inherit.aes = FALSE, aes(x = univ_counter, y = mean_L5, color = factor(outpatient)))+
+  scale_color_manual(values = c("black", "blue"), labels = c("Inpatient", "Outpatient"))+
+  coord_cartesian(xlim = c(-7, 30))+
+  geom_segment(x = 0.5, xend = 0.5, y = 0, yend = 150, linetype = "longdash", linewidth = 2.5)+
+  labs(y = "Mean of least active 5 h (L5)", x = "Study days aligned to discharge", color = "")+
+  annotate("text", x = 15, y = 150, label = "*", size = 10) 
+
+raplot <- ggplot(daily_df_inout, aes(x = univ_counter, y = daily_RA))+
+  geom_line(aes(group = PID), alpha = 0.1)+
+  geom_point(inherit.aes = FALSE, aes(x = univ_counter, y = mean_RA, color = factor(outpatient)))+
+  scale_color_manual(values = c("black", "blue"), labels = c("Inpatient", "Outpatient"))+
+  coord_cartesian(xlim = c(-7, 30))+
+  geom_segment(x = 0.5, xend = 0.5, y = 0, yend = 750, linetype = "longdash", linewidth = 2.5)+
+  labs(y = "Relative amplitude (RA)", x = "Study days aligned to discharge", color = "")+
+  annotate("text", x = 15, y = 750, label = "*", size = 10) 
+
+wakeplot <- ggplot(daily_df_inout, aes(x = univ_counter, y = waketime/3600))+
+  geom_line(aes(group = PID), alpha = 0.1)+
+  geom_point(inherit.aes = FALSE, aes(x = univ_counter, y = mean_wake/3600, color = factor(outpatient)))+
+  scale_color_manual(values = c("black", "blue"), labels = c("Inpatient", "Outpatient"))+
+  coord_cartesian(xlim = c(-7, 30))+
+  geom_segment(x = 0.5, xend = 0.5, y = 0, yend = 17.5, linetype = "longdash", linewidth = 2.5)+
+  labs(y = "Waketime (h)", x = "Study days aligned to discharge", color = "")+
+  annotate("text", x = 15, y = 17.5, label = "*", size = 10) 
+
+# weekly
+isplot <- ggplot(IS_inout, aes(x = univ_counter, y = IS))+
+  geom_line(aes(group = PID), alpha = 0.1)+
+  geom_point(inherit.aes = FALSE, aes(x = univ_counter, y = mean_IS_clean, color = factor(outpatient)))+
+  scale_color_manual(values = c("black", "blue"), labels = c("Inpatient", "Outpatient"))+
+  geom_line(inherit.aes = FALSE, aes(x = univ_counter, y = mean_IS_clean))+
+  coord_cartesian(xlim = c(-1.5, 4))+
+  geom_segment(x = 0.1, xend = 0.1, y = 0, yend = 0.45, linetype = "longdash", linewidth = 2.5)+
+  labs(y = "Interdaily stability (IS)", x = "Study weeks aligned to discharge", color = "")
+
+ivplot <- ggplot(IV_inout, aes(x = univ_counter, y = IV_hourly))+
+  geom_line(aes(group = PID), alpha = 0.1)+
+  geom_point(inherit.aes = FALSE, aes(x = univ_counter, y = mean_IV_clean, color = factor(outpatient)))+
+  scale_color_manual(values = c("black", "blue"), labels = c("Inpatient", "Outpatient"))+
+  geom_line(inherit.aes = FALSE, aes(x = univ_counter, y = mean_IV_clean))+
+  coord_cartesian(xlim = c(-1.5, 4))+
+  geom_segment(x = 0.1, xend = 0.1, y = 0, yend = 1.1, linetype = "longdash", linewidth = 2.5)+
+  labs(y = "Intradaily variability (IV)", x = "Study weeks aligned to discharge", color = "")+
+  annotate("text", x = 2, y = 1.1, label = "*", size = 10) 
+
+#library(patchwork)
+
+(isplot + ivplot) / (m10plot + l5plot) / (raplot + wakeplot) + plot_annotation(tag_levels = "A") + plot_layout(guides = "collect") & 
+  labs(color = "Mean values")
+
+ggsave("output/3-22-26/Fig2-new-March2026.png", dpi = 300, width = 10, height = 12)
+
+
+```
+

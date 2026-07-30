@@ -1,0 +1,737 @@
+---
+title: "Circadian rhythms in AUD: Data wrangling and prep"
+author: "Alex Hughes"
+format: gfm
+---
+
+## Libraries
+
+```{r message=FALSE}
+library(tidyverse)
+library(lubridate)
+```
+
+## SST log creation
+
+Using file created in pyActigraphy-nonparametrics.ipynb
+
+*KEEP* contains the watch datetimes, and these import as positcx so don't need ymd_hms (and this specifically causes a problem for one timestamp at 00:00:00)
+
+```{r message=FALSE}
+dta <- read_csv("C:/Users/hughesan/Documents/vs-aud-actig/start_discharge_stop_dates.csv") # from pyActigraphy-nonparametrics.ipynb (deleted section in later v2)
+dta4 <- dta %>%
+  mutate(`Discharge Date` = ymd(`Discharge Date`)) 
+
+dcdates <- readxl::read_excel("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/20230929_14CC0143_DCDates_StudyEndDate.xlsx")
+
+dcdates$PID <- as.character(dcdates$`Patient ID`)
+
+dcdates <- dcdates %>% # fixed 11/30/23
+  mutate(PID = if_else(`Patient ID` == "59", "59a", PID))
+
+dta5 <- dta4 %>%
+  dplyr::select(PID, watch_start, watch_end) %>%
+  left_join(dcdates, by = "PID")
+
+hour(dta5$`Discharge Date`) <- 17
+
+inpt_sst3 <- dta5 |>
+  dplyr::select(PID, watch_start, `Discharge Date`) |>
+  rename(Subject_id = PID) |>
+  rename(Start_time = watch_start) |>
+  rename(Stop_time = `Discharge Date`)
+
+outpt_sst3 <- dta5 |>
+  dplyr::select(PID, `Discharge Date`, watch_end) |>
+  rename(Subject_id = PID) |>
+  rename(Stop_time = watch_end) |>
+  rename(Start_time = `Discharge Date`)  
+
+# inpt_sst3 |>
+#   write_csv("actigraphy-plots/inpt_sst3.csv")
+# 
+# outpt_sst3 |> 
+#   write_csv("actigraphy-plots/outpt_sst3.csv")
+```
+
+### Add watch_end to Demographics Master
+
+```{r}
+dems <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Demographics_Master.csv")
+dems$`Patient ID`[dems$`Patient ID` == "59"] <- "59a"
+
+dta_out <- dta5 %>%
+  select(PID, watch_end)
+dems_with_actigraphy_end <- left_join(dems, dta_out, by = c("Patient ID" = "PID"))
+dems_with_actigraphy_end <- dems_with_actigraphy_end %>%
+  rename(`Actigraphy End` = watch_end)
+
+# write_csv(dems_with_actigraphy_end, "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Demographics_Master_2023-12-01.csv")
+```
+
+## Read raw actigraphy data
+
+```{r}
+mypath <- "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/DATA/SRI data export/CSV data download_feb20/only_csvs_duplicate/"
+
+filelist <- dir(mypath)
+
+# linesToSkip <- sapply(paste0(mypath, filelist), function(x){
+#   grep("^\"Line\",\"Epoch\",\"Date\",\"Time\",\"Activity\",\"Marker\",", readLines(x))-1
+#   })
+# 
+# clean_files <- list()
+# for(i in 1:length(filelist)){
+#   clean_files[[i]] <- read_csv(paste0(mypath, filelist)[i], skip = linesToSkip[i])
+# }
+
+clean_files <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/clean_files.rds")
+
+# PIDs
+PIDs <- NULL
+for(file in filelist){
+  PIDs[file] <- substr(file, 1, 3)
+}
+
+PIDs_better <- if_else(is.na(as.numeric(PIDs)), substr(filelist, 1, 2), PIDs)
+
+as.numeric(PIDs_better)
+
+ndays <- NULL
+for(i in 1:length(clean_files)){
+  ndays[i] <- n_distinct(clean_files[[i]]$Date)
+}
+max(ndays)
+
+excl_per_day_list <- lapply(clean_files, function(x){
+  x %>%
+    mutate(Date = mdy(Date)) %>%
+    group_by(Date) %>%
+    summarise(daily_prop_excl = mean(`Interval Status` == "EXCLUDED")) %>%
+    pull()
+})
+
+```
+
+## Exclusion heatmaps
+
+```{r}
+# excl_per_day_list_filled <- lapply(excl_per_day_list, `length<-`, max(lengths(excl_per_day_list))) # fills extra positions w NA   
+# excl_mtx <- data.frame(do.call(rbind, excl_per_day_list_filled))
+#excl_mtx <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/excl_mtx.rds")
+# 12/14/25:
+excl_mtx <- read_csv("exclusion-matrix.csv")
+
+## First 30
+first30d <- excl_mtx[,c(1:30)]
+ty <- first30d >= 0.25
+
+prop_30d_missing <- ty |>
+  as.data.frame() |>
+  mutate(id = 1:121) |> # retrying this 12/14/25
+ # mutate(id = PIDs_better) |> # updated 11/29/23 with actual PIDs
+  pivot_longer(cols = X1:X30,
+               names_to = 'day',
+               values_to = 'missing') |>
+  mutate(day = as.numeric(substr(day, 2, nchar(day)))) |>
+  group_by(id) |>
+  summarize(proportion_of_first_30d_missing = mean(missing, na.rm = T))
+
+keeprs_121 <- prop_30d_missing %>% # renamed bc not real PIDs 
+  filter(proportion_of_first_30d_missing <= .3)
+#saveRDS(keeprs, 'C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/keeprs.rds')
+
+excl_melt <- excl_mtx |>
+   mutate(id = 1:121) |>
+  #mutate(id = PIDs_better) |>
+  pivot_longer(cols = X1:X64,
+               names_to = 'day',
+               values_to = 'prop_mssg') |>
+  mutate(day = as.numeric(substr(day, 2, nchar(day))))
+
+excl_melt_filtered <- excl_melt %>%
+  filter(id %in% keeprs_121$id) # notice renamed 12/2025
+
+library(patchwork)
+
+top <- ggplot(excl_melt, aes(x = day, y = id, fill = prop_mssg)) + # note IDs not in order
+  geom_tile()+
+  theme_classic()+
+  theme(legend.position = c(0.65,1.12),
+        legend.box.margin = margin(10,1,1,1, unit = "mm"),
+        legend.direction = "horizontal",
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())+
+  scale_fill_viridis_c()+
+  labs(x = "Actiwatch days",
+       y = "Patients before filtering (n = 121)",
+       fill = "Proportion of day watch indicated non-wear",
+       #caption = "* Numbering does not match original PIDs"
+       )+
+  coord_flip()+
+  ggtitle("Pre-exclusion")
+
+bottom <- ggplot(excl_melt_filtered, aes(x = day, y = id, fill = prop_mssg)) +
+  geom_tile()+
+  theme_classic()+
+  theme(legend.position = "none",
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())+
+  scale_fill_viridis_c()+
+  labs(x = "Actiwatch days",
+       y = "Patients after filtering (n = 103)",
+       #fill = "Proportion of day labeled EXCLUDED",
+      # caption = "* Numbering does not match original PIDs"
+       )+
+  coord_flip()+
+  ggtitle("Post-exclusion final cohort")
+
+top / bottom + plot_annotation(tag_levels = 'A') 
+ ggsave("output/Supp-Fig-1.png", dpi = 300)
+
+ top <- ggplot(excl_melt %>% 
+                 filter(day <= 30), aes(x = day, y = id, fill = prop_mssg)) + # note IDs not in order
+  geom_tile()+
+  theme_classic()+
+  theme(legend.position = c(0.65,1.14),
+        legend.box.margin = margin(10,0,1,1, unit = "mm"),
+        legend.direction = "horizontal",
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())+
+  scale_fill_viridis_c()+
+  labs(x = "Actiwatch days 1-30",
+       y = "Patients before filtering (n = 121)",
+       fill = "Proportion of day watch indicated non-wear",
+       #caption = "* Numbering does not match original PIDs"
+       )+
+  coord_flip()+
+  ggtitle("Pre-exclusion")
+
+bottom <- ggplot(excl_melt_filtered %>% 
+                   filter(day <= 30), aes(x = day, y = id, fill = prop_mssg)) +
+  geom_tile()+
+  theme_classic()+
+  theme(legend.position = "none",
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())+
+  scale_fill_viridis_c()+
+  labs(x = "Actiwatch days 1-30",
+       y = "Patients after filtering (n = 103)",
+       #fill = "Proportion of day labeled EXCLUDED",
+      # caption = "* Numbering does not match original PIDs"
+       )+
+  coord_flip()+
+  ggtitle("Post-exclusion final cohort")
+
+top / bottom + plot_annotation(tag_levels = 'A') 
+ ggsave("output/Supp-Fig-1-v2.png", dpi = 300)
+# binary
+# excl_melt_filtered |>
+#   mutate(drop_day = as.numeric(prop_mssg >= .25)) |>
+#   ggplot(aes(x = day, y = id, fill = as.factor(drop_day))) +
+#   geom_tile()+
+#   theme_classic()+
+#   theme(legend.position = "top")+
+#   scale_fill_viridis_d()+
+#   labs(x = "Actiwatch days",
+#        y = "Patients*",
+#        fill = "At least 6 hours labeled EXCLUDED",
+#        caption = "* Numbering does not match original PIDs")+
+#   coord_flip()
+```
+
+## Exclude dates missing => 6 h
+
+```{r message=FALSE}
+# need to first get clean_files to just the included cohort (drop exc)
+names(clean_files) <- PIDs_better
+
+clean_files_filtered <- clean_files[names(clean_files) %in% keeprs$id]
+
+datestodrop_list <- lapply(clean_files_filtered, function(x){
+  x %>%
+  mutate(Date = mdy(Date)) %>%
+  group_by(Date, `Interval Status`) %>%
+  summarise(n_epochs = n()) %>%
+  filter(`Interval Status` == "EXCLUDED" & n_epochs >= 360) %>%
+  pull(Date)
+})
+
+# cleaned_filt <- lapply(clean_files_filtered, function(x){
+#   x %>%
+#   mutate(Date = mdy(Date)) %>%
+#   group_by(Date, `Interval Status`) %>%
+#   mutate(n_epochs = n()) %>%
+#   ungroup() %>%
+#   group_by(Date) %>%
+#   filter(!(any(n_epochs >= 360 & `Interval Status` == "EXCLUDED")))
+# })
+
+## 12/19/23 note: some intervals "active" but NaN at the end for long stretches
+
+cleaned_filt <- lapply(clean_files_filtered, function(x){
+  x %>%
+  mutate(Date = mdy(Date)) %>%
+  group_by(Date, `Interval Status`) %>%
+  mutate(n_epochs = n()) %>%
+  ungroup() %>%
+  group_by(Date) %>%
+  filter(!(any((n_epochs >= 360 & `Interval Status` == "EXCLUDED") | sum(Activity == "NaN") >= 360)))
+})
+
+# 4/1/25 saved cleaned_filt here
+#saveRDS(cleaned_filt, 'cleaned_filt.rds')
+#saveRDS(keeprs, 'keeprs.rds')
+```
+
+## (DEC2025 run) Discharge date, outpatient
+
+```{r}
+for(i in 1:length(cleaned_filt)){
+  cleaned_filt[[i]]$name <- names(cleaned_filt)[i]
+}
+
+out_filt <- outpt_sst3 %>%
+  filter(Subject_id %in% keeprs$id | Subject_id == "59a")
+
+out_filt$Subject_id == names(cleaned_filt) 
+
+for(i in 1:length(cleaned_filt)){
+  cleaned_filt[[i]]$Discharge <- out_filt$Start_time[i]
+}
+
+```
+
+## Weeks to count backward from actigraphy end OR relapse (censor/event)
+
+#### Demographics, alcohol use
+
+```{r message=FALSE}
+# dems_with_actigraphy_end # bad one (ages wrong)
+alc <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Relapse_patients_n=30.csv") %>% 
+  mutate(ID = as.character(ID))
+
+dems_fixed <- read_csv( "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Demographics_Circadian_Cohort_2024.csv")
+#keeprs <- readRDS("actigraphy-R-objects/keeprs.rds")
+
+dems_fixed$ID[dems_fixed$ID == "59"] <- "59a"
+
+dst_dates <- as.Date(c("2015-03-08", "2015-11-01", "2016-03-13", "2016-11-06", "2017-03-12", "2017-11-05", "2018-03-11", "2018-11-04"))
+
+dems_table_cohort <- dems_with_actigraphy_end %>%
+  mutate(`Actigraphy Start Date` = mdy(`Actigraphy Start Date`)) %>%
+  rowwise() %>%
+  mutate(next_dst = min(dst_dates[dst_dates >= `Actigraphy Start Date`], na.rm=T)) %>%
+  mutate(DST_change = ifelse(next_dst <= `Actigraphy End`, 1, 0)) %>%
+  filter(`Patient ID` %in% keeprs$id | `Patient ID` == "59a") %>%
+  select(-Age, -Race, -Gender) %>% # race, gender are the same in both files
+  left_join(dems_fixed, by = c("Patient ID" = "ID"))
+
+t <- left_join(dems_table_cohort, alc, by = c("Patient ID" = "ID"))
+
+t <- t %>%
+  mutate(End_Date = if_else(!is.na(DaysTilRelapse), `Actigraphy Start Date` + DaysTilRelapse, `Actigraphy End`))
+
+cleaned_filt$`59`$name <- "59a"
+
+for(i in 1:length(cleaned_filt)){
+    cleaned_filt[[i]]$End_Date[1] <- t$End_Date[cleaned_filt[[i]]$name[1] == t$`Patient ID`]
+}
+
+cleaned_filt_v2v2 <- lapply(cleaned_filt, function(x){
+  x %>%
+    mutate(End_Date = as_datetime(End_Date)) %>%
+    mutate(End_Date = date(End_Date)) # try this for the +7s issue
+})
+
+cleaned_filt_v2v3 <- lapply(cleaned_filt_v2v2, function(x){
+  x %>%
+    mutate(actig_timestamp = as.POSIXct(paste0(Date, Time))) %>%
+    mutate(outpatient = as.numeric(actig_timestamp >= Discharge)) %>%
+    ungroup() %>%
+    group_by(outpatient) %>%
+    mutate(bkwd_week_counter = case_when(
+      Date > End_Date + 7 ~ 1,
+      Date > End_Date & Date <= End_Date + 7 ~ 0,
+      Date <= End_Date & Date + 7 >= End_Date ~ -1,
+      Date + 7 < End_Date & Date + 14 >= End_Date ~ -2,
+      Date + 14 < End_Date & Date + 21 >= End_Date ~ -3,
+      Date + 21 < End_Date & Date + 28 >= End_Date ~ -4,
+      Date + 28 < End_Date & Date + 35 >= End_Date ~ -5,
+      Date + 35 < End_Date & Date + 42 >= End_Date ~ -6,
+      Date + 42 < End_Date & Date + 49 >= End_Date ~ -7)) %>%
+    ungroup()
+})
+
+cleaned_filt_v2v4 <- lapply(cleaned_filt_v2v3, function(x){
+  x %>%
+  group_by(bkwd_week_counter, outpatient) %>%
+  filter(n_distinct(Date) > 3) # each week must have 4+ days; note inpatient 
+})
+
+saveRDS(cleaned_filt_v2v3, 'C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/cleaned_filt_v2v3.rds')
+saveRDS(cleaned_filt_v2v4, 'C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/cleaned_filt_v2v4.rds')
+```
+
+# (12/15/25) IS, IV
+
+Jen provided v2v4
+
+```{r}
+cleaned_filt_v2v4 <- readRDS("cleaned_filt_v2v4.rds")
+# saveRDS(cleaned_filt_v2v4, 'cleaned_filt_v2v4.rds')
+```
+
+### IS
+
+Group by week and outpt status and compute IS/IV within those.
+
+Using variances stats::var has n-1 df in denom (vs Witting et al 1990 defn); is identical to pyActigraphy
+
+```{r message=FALSE}
+IS_list <- lapply(cleaned_filt_v2v4, function(x){
+  
+x %>%
+  group_by(bkwd_week_counter, outpatient) %>%
+  reframe(overall_var = var(Activity, na.rm = T), Activity, Time) %>%
+  group_by(bkwd_week_counter, outpatient, hT = hour(Time)) %>%
+  reframe(hourly_mean = mean(Activity, na.rm = T), overall_var, Activity, Time) %>%
+  distinct(bkwd_week_counter, outpatient, hourly_mean, overall_var) %>%
+  group_by(bkwd_week_counter, outpatient) %>%
+  summarise(IS = var(hourly_mean) / overall_var) %>%
+  distinct()
+})
+
+saveRDS(IS_list, "IS_list_20240109.rds")
+
+names(IS_list) <- names(cleaned_filt_v2v4)
+
+for(i in 1:length(cleaned_filt_v2v4)){
+  IS_list[[i]]$PID <- names(cleaned_filt_v2v4)[i]
+}
+
+IS_df <- data.frame(do.call(rbind, IS_list))
+```
+
+### IV, minutely/15m-ly/hourly
+
+```{r message=FALSE}
+IV_list <- lapply(cleaned_filt_v2v4, function(x){
+  
+  x %>%
+  mutate(act_diff = c(diff(Activity, 1), NA)) %>%
+  mutate(act_diff_2 = act_diff**2) %>%
+  group_by(bkwd_week_counter, outpatient) %>%
+  reframe(IV = mean(act_diff_2, na.rm = T) / var(Activity, na.rm = T))
+  
+})
+
+for(i in 1:length(cleaned_filt_v2v4)){
+  IV_list[[i]]$PID <- names(cleaned_filt_v2v4)[i]
+}
+
+IV_df <- data.frame(do.call(rbind, IV_list))
+
+IV_h_list <- lapply(cleaned_filt_v2v4, function(x){
+  
+  x %>%
+    group_by(bkwd_week_counter, outpatient, hT = hour(Time)) %>%
+    mutate(h_mean = mean(Activity, na.rm=T)) %>%
+    distinct(bkwd_week_counter, outpatient, hT, h_mean) %>%
+    ungroup() %>%
+    mutate(h_act_diff = c(diff(h_mean, 1), NA)) %>%
+    mutate(prev_hr = lag(hT)) %>%
+    mutate(h_act_diff = if_else((prev_hr + 1) %% 24 == hT, h_act_diff, NA)) %>%
+    mutate(h_act_diff_2 = h_act_diff**2) %>%
+    group_by(bkwd_week_counter, outpatient) %>%
+    summarise(IV_hourly = mean(h_act_diff_2, na.rm = T) / var(h_mean, na.rm = T))
+  
+})
+
+IV_15m_list <- lapply(cleaned_filt_v2v4, function(x){
+
+x %>%
+  group_by(timechunk = round_date(actig_timestamp, "15 minutes")) %>%
+  mutate(chunk_mean = mean(Activity, na.rm=T)) %>%
+  distinct(bkwd_week_counter, outpatient, timechunk, chunk_mean) %>%
+  ungroup() %>%
+  mutate(chunk_act_diff = c(diff(chunk_mean, 1), NA)) %>%
+  mutate(prev_chunk = lag(timechunk)) %>%
+  mutate(chunk_act_diff = if_else(prev_chunk + minutes(15) == timechunk | prev_chunk == timechunk, chunk_act_diff, NA)) %>%
+  mutate(chunk_act_diff_2 = chunk_act_diff**2) %>%
+  group_by(bkwd_week_counter, outpatient) %>%
+  summarise(IV_15m = mean(chunk_act_diff_2, na.rm = T) / var(chunk_mean, na.rm = T))
+  
+})
+
+for(i in 1:length(cleaned_filt_v2v4)){
+  IV_h_list[[i]]$PID <- IV_15m_list[[i]]$PID <- IV_list[[i]]$PID <- names(cleaned_filt_v2v4)[i]
+}
+
+IS_df$PID[IS_df$PID == "59"] <- "59a"
+IV_df$PID[IV_df$PID == "59"] <- "59a"
+
+IV_15_df <- data.frame(do.call(rbind, IV_15m_list))
+IV_15_df$PID[IV_15_df$PID == "59"] <- "59a"
+
+IV_h_df <- data.frame(do.call(rbind, IV_h_list))
+IV_h_df$PID[IV_h_df$PID == "59"] <- "59a"
+
+IV_compare <- left_join(IV_df, IV_15_df)
+IV_compare <- left_join(IV_compare, IV_h_df)
+
+IV_comp_long <- IV_compare %>%
+  pivot_longer(cols = c("IV", "IV_hourly", "IV_15m"),
+               names_to = "IV_frequency",
+               values_to = "IV_value") %>%
+  filter(!is.na(bkwd_week_counter), !is.na(IV_value))
+```
+
+### M10, L5
+
+go below crespo section for daily_vars_dems
+
+```{r message=FALSE}
+M10L5_list <- lapply(cleaned_filt_v2v4, function(x){
+  
+x %>%
+  group_by(Date, hT = hour(Time)) %>%
+  reframe(hourly_mean = mean(Activity, na.rm = T), Activity, Time) %>%
+  distinct(Date, hT, hourly_mean) %>%
+  group_by(Date) %>%
+  filter(n() >= 10) %>% # require 10 distinct hours/day to be eligible for M10, L5 measurement
+  mutate(rank = rank(hourly_mean, ties.method = "first")) %>%
+  arrange(Date, rank) %>%
+  mutate(max_rank = max(rank),
+         min_rank = min(rank)) %>%
+  filter(rank <= min_rank + 4 | rank > max_rank - 10) %>%
+  mutate(L5hours = rank <= min_rank + 4,
+         M10hours = rank > max_rank - 10) %>%
+  group_by(Date, M10hours) %>%
+  summarise(daily_mean = mean(hourly_mean, na.rm = T), daily_sd = sd(hourly_mean, na.rm = T)) %>%
+  mutate(parameter = if_else(M10hours == TRUE, "M10", "L5")) %>%
+  ungroup() %>%
+  select(-M10hours) %>%
+  mutate(days_elapsed = as.numeric(Date - min(Date)))
+})
+
+for(i in 1:length(cleaned_filt_v2v4)){
+  M10L5_list[[i]]$PID <- names(cleaned_filt_v2v4)[i]
+}
+
+M10L5_df <- data.frame(do.call(rbind, M10L5_list)) # needs name col with pid
+M10L5_df$PID[M10L5_df$PID == "59"] <- "59a"
+```
+
+## Dems + IS, IV table
+
+NOTE: IS and IV are computed weekly, whereas M10, L5, and waketimes are daily measures. The daily measures will have a separate df (parallels this weekly one) merged with the demographics.
+
+```{r}
+out <- left_join(IS_df, dems_table_cohort, by = c("PID" = "Patient ID"))
+out2 <- left_join(IV_compare, out, by = c("PID", "bkwd_week_counter", "outpatient"))
+out3 <- out2[complete.cases(out2$IS, out2$IV, out2$bkwd_week_counter), ]
+
+Demographics_Circadian_Cohort_IS_IV <- out3 %>%
+  relocate(PID) %>%
+  select(-next_dst)
+
+write_csv(Demographics_Circadian_Cohort_IS_IV, "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Demographics_Circadian_Cohort_IS_IV.csv")
+saveRDS(Demographics_Circadian_Cohort_IS_IV, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/Demographics_Circadian_Cohort_IS_IV.rds")
+```
+
+## Waketimes (Crespo AoTs)
+
+Retrieved Crespo AoTs for each patient from pyActigraphy.
+
+```{r message=FALSE}
+crespo <- read_csv("C:/Users/hughesan/Documents/vs-aud-actig/crespo_AoTs.csv")
+# saveRDS(crespo, 'crespo.rds')
+
+wakelist <- list()
+
+for(i in 1:nrow(crespo)){
+  wakelist[[i]] <- ymd_hms(unlist(strsplit(as.character(crespo[i,2]), split = ",")))
+}
+
+wakelist2 <- lapply(wakelist, function(x){
+  x[which(!is.na(x))]
+})
+
+check <- NULL
+for(i in 1:length(wakelist2)){
+check[i] <- length(wakelist2[[i]]) %% 2 == 0
+}
+
+lenwakes <- length(wakelist2[[5]]) * 0.5
+ws <- wakelist2[[5]][1:lenwakes]
+
+ws_times <- hms(paste0(hour(ws), ":", minute(ws), ":00"))
+hms::as_hms(mean(seconds(ws_times)))
+sd(seconds(ws_times))
+plot(seconds(ws_times)) # the first "wake time" is not really, since it's the actigraphy start day
+
+waketms <- list()
+wakes <- NULL
+lenwakes <- NULL
+for(i in 1:length(wakelist2)){
+  lenwakes <- length(wakelist2[[i]]) * 0.5 # activity on then activity off, first half then second half
+  wakes <- wakelist2[[i]][2:lenwakes] # the first waketime is NOT (its actigraphy start)
+  waketms[[i]] <- seconds(hms(paste0(hour(wakes), ":", minute(wakes), ":00")))
+}
+
+names(wakelist) <- names(wakelist2) <- crespo$PID
+names(waketms) <- crespo$PID
+
+saveRDS(waketms, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/waketimes-per-PID-crespo.rds")
+saveRDS(wakelist2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/crespo-list-per-PID.rds")
+
+wakemeans <- lapply(waketms, FUN = mean)
+wakesds <- lapply(waketms, FUN = sd) # w/i patient autocorr so this is an underestimate
+
+waketms_filled <- lapply(waketms, `length<-`, max(lengths(waketms))) # fills extra positions w NA 
+
+waketms_filled$`118` <- as.numeric(waketms_filled$`118`) # longest one was left as lubridate period since no NA added
+
+z <- data.frame(do.call(rbind, waketms_filled))
+
+names(z) <- 2:51 # the first value is day 2 morning
+names(z)
+
+z$PID <- rownames(z)
+
+wakedf <- z %>%
+  pivot_longer(cols = "2":"51",
+               names_to = "day",
+               values_to = "waketime") %>%
+  filter(!is.na(waketime)) %>%
+  mutate(day = as.numeric(day))
+
+saveRDS(wakedf, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/wakedf.rds")
+
+saveRDS(wakedf, 'wakedf.rds')
+
+```
+
+## Dems + Wake, M10, L5 table
+
+```{r}
+
+M10L5df_wide <- M10L5_df %>%
+  pivot_wider(names_from = "parameter",
+              values_from = c("daily_mean", "daily_sd")) %>%
+  mutate(day = days_elapsed + 1) %>%
+  select(!days_elapsed)
+
+daily_df <- left_join(M10L5df_wide, wakedf, by = c("PID", "day"))
+
+daily_vars_dems <- left_join(daily_df, dems_table_cohort, by = c("PID" = "Patient ID"))
+
+saveRDS(daily_vars_dems, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/daily_vars_dems.rds")
+```
+
+## Phys Activity
+
+This is also a daily measure (like waketimes, M10, L5)
+
+```{r}
+PA_list <- lapply(cleaned_filt_v2v4, function(x){
+  x %>%
+    ungroup() %>%
+    mutate(PhysActivity = case_when(
+      Activity > 597 ~ "Vigorous",
+      Activity >= 275 & Activity <= 597 ~ "Moderate",
+      Activity >= 145 & Activity <= 274 ~ "Light",
+      Activity < 145 ~ "Sedentary")) %>%
+  relocate(Line, Epoch, Date, Time, Activity, PhysActivity) %>%
+  filter('Interval Status' != "REST-S", !is.na(PhysActivity)) %>%
+  group_by(Date, PhysActivity) %>%
+  summarise(minutes = n()) %>%
+  distinct(Date, PhysActivity, minutes) %>%
+  pivot_wider(names_from = PhysActivity, values_from = minutes)
+})
+
+for(i in 1:length(cleaned_filt_v2v4)){
+  PA_list[[i]]$PID <- names(cleaned_filt_v2v4)[i]
+}
+
+PA_df <- data.frame(do.call(rbind, PA_list)) # needs name col with pid
+PA_df$PID[PA_df$PID == "59"] <- "59a"
+
+daily_all <- left_join(daily_vars_dems, PA_df)
+
+saveRDS(daily_all, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/daily_all.rds")
+```
+
+
+## Subj sleep measures
+
+Note: ignore the demographics in this file. We are using Init Consent - DOB for Age, not whatever age is in here.
+
+```{r}
+sm <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/14-CC-0143_Sleep_and_TLFB_measurse.csv")
+
+select <- dplyr::select
+
+a <- sm %>%
+  filter(ID %in% keeprs$id) %>%
+  select('ID', 'psqidatet1', 'psqidatet2', 'PSQIscoret2') %>%
+  mutate(ID = as.character(ID)) %>%
+  mutate(ID = if_else(ID == "59", "59a", ID))
+
+b <- dems_with_actigraphy_end %>%
+ # filter(`Patient ID` %in% keeprs$id) %>%
+  select('Patient ID', contains("Actigraphy")) 
+
+c <- left_join(a, b, by = c("ID" = "Patient ID"))
+
+write_csv(c, "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Subjective sleep measures date checking/PSQI_dates_vs_actigraphy_start_end.csv")
+
+## dbas
+a <- sm %>%
+  filter(ID %in% keeprs$id) %>%
+  select('ID', contains("dbasdate")) %>%
+  mutate(ID = as.character(ID)) %>%
+  mutate(ID = if_else(ID == "59", "59a", ID)) 
+
+c <- left_join(a, b, by = c("ID" = "Patient ID"))
+
+write_csv(c, "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Subjective sleep measures date checking/DBAS_dates_vs_actigraphy_start_end.csv")
+
+## ses
+a <- sm %>%
+  filter(ID %in% keeprs$id) %>%
+  select('ID', contains("sesdate")) %>%
+  mutate(ID = as.character(ID)) %>%
+  mutate(ID = if_else(ID == "59", "59a", ID)) 
+
+c <- left_join(a, b, by = c("ID" = "Patient ID"))
+c
+
+write_csv(c, "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Subjective sleep measures date checking/SES_dates_vs_actigraphy_start_end.csv")
+
+## srbq
+a <- sm %>%
+  filter(ID %in% keeprs$id) %>%
+  select('ID', contains("srbqdate")) %>%
+  mutate(ID = as.character(ID)) %>%
+  mutate(ID = if_else(ID == "59", "59a", ID)) 
+
+c <- left_join(a, b, by = c("ID" = "Patient ID"))
+c
+
+write_csv(c, "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Subjective sleep measures date checking/SRBQ_dates_vs_actigraphy_start_end.csv")
+
+## eps
+a <- sm %>%
+  filter(ID %in% keeprs$id) %>%
+  select('ID', contains("eps")) %>%
+  mutate(ID = as.character(ID)) %>%
+  mutate(ID = if_else(ID == "59", "59a", ID)) 
+
+c <- left_join(a, b, by = c("ID" = "Patient ID"))
+c
+
+write_csv(c, "//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Subjective sleep measures date checking/EPS_dates_vs_actigraphy_start_end.csv")
+```
+

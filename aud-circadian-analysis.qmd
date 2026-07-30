@@ -1,0 +1,1402 @@
+---
+title: "Circadian rhythms in AUD: Analysis"
+author: "Alex Hughes"
+format: html
+---
+
+## Libraries
+
+```{r warning=FALSE, message=FALSE}
+library(tidyverse)
+library(lme4)
+library(nlme)
+library(patchwork)
+library(rsample)
+
+theme_set(theme_bw())
+
+select <- dplyr::select
+```
+
+## Data
+
+```{r}
+data <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/Demographics_Circadian_Cohort_IS_IV.rds")
+
+alc <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Relapse_patients_n=30.csv") %>% 
+  mutate(ID = as.character(ID))
+
+data <- left_join(data, alc, by = c("PID" = "ID"))
+data$Relapsed <- ifelse(is.na(data$TotalDrinks_28Days), 0, 1)
+
+data <- data %>%
+  group_by(PID) %>%
+  arrange(PID, bkwd_week_counter, outpatient) %>%
+  mutate(PID_week_counter = 1:n()) %>% # forward week counter
+  mutate(`Days inpatient` = as.numeric(`Days inpatient`)) %>%
+  relocate(PID, bkwd_week_counter, outpatient, PID_week_counter)
+
+# waketime data 
+waketms <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/waketimes-per-PID-crespo.rds")
+wakelist2 <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/crespo-list-per-PID.rds")
+wakedf <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/wakedf.rds")
+
+wakemeans <- lapply(waketms, FUN = mean)
+wakesds <- lapply(waketms, FUN = sd) # w/i patient autocorr so this is an underestimate
+```
+
+#### Summary statistics
+
+```{r}
+data %>%
+  distinct(PID, .keep_all = T) %>%
+  summarise(mean(Age), sd(Age), mean(Gender == "Female"), sum(Gender == "Male"))
+
+# data %>%
+#   group_by(PID) %>%
+#   filter(any(outpatient == 0)) 
+```
+
+## (Figure) Discharge
+
+36 people have both inpt and outpt data (inpt >= 4 days). Note every "week" must have 4+ days, and weeks count backward from study end or relapse.
+
+```{r}
+inpt_and_outpt_subset <- data %>%
+  group_by(PID) %>%
+  filter(any(outpatient == 0)) 
+
+outpt_transition <- inpt_and_outpt_subset %>% # for models
+  group_by(PID) %>%
+  filter(outpatient == 0 | PID_week_counter == min(PID_week_counter[outpatient == 1])) # any inpt vs first week outpatient
+
+IVhplot <- outpt_transition %>%
+  mutate(outpatient = factor(outpatient)) %>%
+  ggplot(aes(x = outpatient, y = IV_hourly, fill = factor(outpatient))) +
+ # geom_boxplot(alpha = 0.5) + #(width = 0.3, size = 1.5, fatten = 1.5, color = "grey") +
+  geom_boxplot()+
+  # geom_point(color = "#2a7b8e", size = 2, alpha = 0.5) +
+  # geom_line(aes(group = PID), color = "#2a7b8e") +
+  annotate("text", x = 2, y = 1, label = "*", size = 10) +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+ # scale_fill_viridis_d(begin = 0.15, end = 0.6) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Intradaily variability (IV, hourly)") +
+  theme(legend.position = "none")
+  
+
+ISplot <- outpt_transition %>%
+  ggplot(aes(x = factor(outpatient), y = IS, fill = factor(outpatient))) +
+ # geom_boxplot(alpha = 0.5) + #(width = 0.3, size = 1.5, fatten = 1.5, color = "grey") +
+  geom_boxplot() +
+  # geom_point(color = "#2a7b8e", size = 2, alpha = 0.5) +
+  # geom_line(aes(group = PID), color = "#2a7b8e") +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+  #scale_fill_viridis_d(begin = 0.15, end = 0.6) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Interdaily stability (IS)") + 
+  theme(legend.position = "none")
+
+IVhplot + ISplot & theme(text = element_text(size = 14), axis.text = element_text(size = 14))
+
+ISplot + IVhplot & theme(text = element_text(size = 14), axis.text = element_text(size = 14))
+
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/Discharge-boxplots-IS-IV-simple-postercolor.png", width = 10)
+```
+
+#### (Figure) Supp for discharge
+
+```{r}
+top <- ggplot(inpt_and_outpt_subset, aes(x = PID_week_counter, y = IV_hourly, fill = factor(outpatient), color = PID))+
+  geom_line(aes(group = PID), size = 1.5)+
+  geom_point(shape = 21, size = 3)+
+  labs(x = "",
+       y = "Intradaily variability (IV)",
+       fill = "")+
+  scale_fill_viridis_d(begin = 0.1, end = 0.8, labels = c("Inpatient", "Outpatient"))+
+  theme(legend.position = "top")
+
+bottom <- ggplot(inpt_and_outpt_subset, aes(x = PID_week_counter, y = IS, fill = factor(outpatient), color = PID))+
+  geom_line(aes(group = PID), size = 1.5)+
+  geom_point(shape = 21, size = 3)+
+  labs(x = "Weeks since actigraphy start",
+       y = "Interdaily stability (IS)",
+       fill = "")+
+  scale_fill_viridis_d(begin = 0.1, end = 0.8, labels = c("Inpatient", "Outpatient"))+
+  theme(legend.position = "none")
+
+# top + theme(legend.position = "none") + facet_grid(vars(Relapsed))
+
+fb <- bottom + facet_wrap(vars(PID))
+ft <- top + theme(legend.position = "none") + facet_wrap(vars(PID))
+
+(top + theme(legend.position = "none") )/ bottom
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/colors-inpt-outpt-IV-IS-over-time.png")
+
+ggsave(plot = fb, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/by-PID-IS-over-time-inpt-outpt-24.png")
+
+ggsave(plot = ft, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/by-PID-IV-over-time-inpt-outpt-24.png")
+```
+
+## (Models) Discharge effect on IS/IV
+
+Inpt/outpt transition: all inpatient weeks (people have 1 or 2 of these) vs first outpatient week
+
+*See below for M10/L5, as this required a different data format (daily values not weekly)
+
+```{r}
+mod <- lme(IV ~ outpatient, random = ~ 1|PID, data = outpt_transition)
+summary(mod)
+anova(mod)
+mod <- lmer(IV ~ outpatient + (1|PID), data = outpt_transition) # lmer object for profile CI
+confint(mod) # should say "computing PROFILE confidence intervals..."
+
+mod <- lme(IV_15m ~ outpatient, random = ~ 1|PID, data = outpt_transition)
+summary(mod)
+anova(mod)
+
+mod <- lme(IV_hourly ~ outpatient, random = ~ 1|PID, data = outpt_transition)
+summary(mod)
+anova(mod)
+mod <- lmer(IV_hourly ~ outpatient + (1|PID), data = outpt_transition) # lmer object for profile CI
+confint(mod)
+
+mod2 <- lme(IS ~ outpatient, random = ~ 1|PID, data = outpt_transition)
+summary(mod2)
+anova(mod2)
+mod <- lmer(IS ~ outpatient + (1|PID), data = outpt_transition) # lmer object for profile CI
+confint(mod)
+```
+
+
+
+## Waketime predictive of relapse - contingency owl/lark ask
+
+Note: using the waketimes directly is a more powerful approach than binning the waketimes and using the bins instead of the actual times.
+
+```{r}
+# owl_relapse_contingency <- wakealc %>%
+#   group_by(PID, Relapsed) %>%
+#   mutate(owl_day = if_else(waketime >= 8*3600, 1, 0)) %>%
+#   mutate(owl_person = mean(owl_day) >= 0.5) %>%
+#   distinct(PID, Relapsed, owl_person)
+# 
+# table(owl_relapse_contingency$Relapsed, owl_relapse_contingency$owl_person)
+# 
+# summary(glm(Relapsed ~ owl_person, data = owl_relapse_contingency, family = "binomial"))
+# 
+# summary(glm(Relapsed ~ mean_wake + sd_wake, data = wakedata_1rowpp, family = "binomial"))
+# 
+# wakedata_1rowpp %>%
+#   group_by(Relapsed) %>%
+#   summarise(mean_wake_up_time_mean_seconds = mean(mean_wake),
+#             SEM_wake_up_time_mean_seconds = sd(mean_wake),
+#             mean_wake_up_time_sd_sec = mean(sd_wake, na.rm = T),
+#             SEM_wake_up_time_sd_sec = sd(sd_wake, na.rm = T))
+# 
+# wilcox.test(mean_wake ~ Relapsed, data = wakedata_1rowpp)
+# wilcox.test(sd_wake ~ Relapsed, data = wakedata_1rowpp)
+# 
+# ggplot(wakedata_1rowpp, aes(x = Relapsed, y = mean_wake))+
+#   geom_boxplot(aes(group = Relapsed))
+```
+
+# M10, L5, Wake
+
+```{r}
+daily_vars_dems <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/daily_vars_dems.rds")
+
+alc <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/Relapse_patients_n=30.csv") %>% 
+  mutate(ID = as.character(ID))
+
+dly <- left_join(daily_vars_dems, alc, by = c("PID" = "ID")) %>%
+  mutate(`Days inpatient` = as.numeric(`Days inpatient`)) %>%
+  mutate(daily_RA = daily_mean_M10 - daily_mean_L5) %>%
+  relocate(PID, day, daily_mean_M10, daily_mean_L5, daily_RA, waketime)
+
+# version that keeps days after relapse (for pre/post relaose)
+dly_all <- dly %>%
+  mutate(Relapsed = if_else(!is.na(DaysTilRelapse), 1, 0)) %>%
+  mutate(Relapse_day = ifelse(DaysTilRelapse == day, 1, 0)) %>%
+  group_by(PID) %>%
+  mutate(End_Day = max(day)) %>%
+  mutate(End_Day = ifelse(Relapsed == 1, DaysTilRelapse, End_Day))
+
+# saveRDS(dly_all, "actigraphy-R-objects/dly_all.rds")
+
+# remove days after relapse - required for predicting relapse analyses
+dly <- dly %>%
+  mutate(Relapsed = if_else(!is.na(DaysTilRelapse), 1, 0)) %>%
+  mutate(Relapse_day = ifelse(DaysTilRelapse == day, 1, 0)) %>%
+  group_by(PID) %>%
+  mutate(End_Day = max(day)) %>%
+  mutate(End_Day = ifelse(Relapsed == 1, DaysTilRelapse, End_Day)) %>%
+  filter(day <= End_Day)
+
+# saveRDS(dly, "actigraphy-R-objects/dly.rds")
+
+```
+
+## (Models) Predicting relapse
+
+The key setup piece is days/weeks after relapse need to be dropped, so we are only using values preceding the relapse to predict relapse.
+
+IS/IV
+
+```{r}
+data2 <- data %>% 
+  filter(bkwd_week_counter < 0) # weeks 0, 1, 2 are post-relapse weeks
+
+c <- glmer(Relapsed ~ IS + (1|PID), data = data2, family = "binomial") # see sheet
+summary(c)
+
+# from sheet - these were among the first analyses performed, saved on the sheet but copied here
+glmer(Relapsed ~ IS + (1|PID), data = data2, family = "binomial")
+glmer(Relapsed ~ IV + (1|PID), data = data2, family = "binomial")
+glmer(Relapsed ~ IV_15m + (1|PID), data = data2, family = "binomial")
+glmer(Relapsed ~ IV_hourly + (1|PID), data = data2, family = "binomial")
+
+```
+
+M10/L5/RA/waketime
+
+```{r}
+dly # this dataset drops post-relapse values
+
+# from sheet
+glmer(Relapsed ~ daily_mean_L5 + (1|PID), data = dly, family = "binomial")
+glmer(Relapsed ~ daily_mean_M10 + (1|PID), data = dly, family = "binomial")
+
+mod <- glmer(Relapsed ~ daily_RA + (1|PID), data = dly, family = "binomial")
+summary(mod)
+
+# problems with convergence
+# https://rstudio-pubs-static.s3.amazonaws.com/33653_57fc7b8e5d484c909b615d8633c01d51.html
+# https://stats.stackexchange.com/questions/164457/r-glmer-warnings-model-fails-to-converge-model-is-nearly-unidentifiable
+
+dly_c <- dly %>%
+  filter(!is.na(waketime)) %>%
+  mutate(waketime_h = waketime/3600)
+dly_c
+# hourly waketime model converges
+mod <- glmer(Relapsed ~ waketime_h + (1|PID), data = dly_c, family = "binomial", control=glmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e5)))
+summary(mod)
+
+# try without changing the optimizer - yes converges, so the key was rescaling from s to h
+mod <- glmer(Relapsed ~ waketime_h + (1|PID), data = dly_c, family = "binomial")
+summary(mod)
+
+# optimizer but original scale (seconds)
+mod <- glmer(Relapsed ~ waketime + (1|PID), data = dly_c, family = "binomial", control=glmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e5)))
+summary(mod)
+
+# NOTE: the model with waketime in seconds (waketime) is not converging, but rescaling to hours (waketime_h) the model does converge
+
+```
+
+
+## (Models) Pre/post-relapse 
+
+Weekly variables (IS, IV)
+
+```{r}
+# for analysis limited to relapsers
+prepost <- data %>%
+  group_by(PID) %>%
+  filter(any(bkwd_week_counter == 0)) %>% # 
+  mutate(postrelapse = as.numeric(bkwd_week_counter >= 0 )) %>%
+  relocate(postrelapse)
+
+# for prepost analysis with entire cohort
+prepost_all <- data %>%
+  group_by(PID) %>%
+  #filter(any(bkwd_week_counter == 0)) %>% # 
+  mutate(postrelapse = as.numeric(bkwd_week_counter >= 0 )) %>%
+  relocate(postrelapse)
+
+# limited  
+# mod <- lme(IS ~ postrelapse + outpatient, random = ~1|PID, data = prepost) # also IV, IV_hourly
+# summary(mod)
+# 
+# mod <- lme(IV ~ postrelapse + outpatient, random = ~1|PID, data = prepost) # also IV, IV_hourly
+# summary(mod)
+# 
+# mod <- lme(IV_hourly ~ postrelapse + outpatient, random = ~1|PID, data = prepost) # also IV, IV_hourly
+# summary(mod)
+
+# entire
+mod <- lme(IS ~ postrelapse + outpatient, random = ~1|PID, data = prepost_all) # also IV, IV_hourly
+summary(mod)
+
+mod <- lme(IV ~ postrelapse + outpatient, random = ~1|PID, data = prepost_all) # also IV, IV_hourly
+summary(mod)
+
+mod <- lme(IV_hourly ~ postrelapse + outpatient, random = ~1|PID, data = prepost_all) # also IV, IV_hourly
+summary(mod)
+mod <- lmer(IV_hourly ~ postrelapse + outpatient + (1|PID), data = prepost_all)
+confint(mod)
+```
+
+Daily vars (M10, L5)
+
+```{r}
+# limited to relapsers
+dly_prepost <- dly_all %>%
+  group_by(PID) %>%
+  filter(any(Relapsed == 1)) %>%
+  mutate(postrelapse = as.numeric(day >= DaysTilRelapse),
+         outpatient = as.numeric(day > as.numeric(`Days inpatient`)))
+dly_prepost
+
+dly_prepost_c <- dly_prepost[complete.cases(dly_prepost$waketime),]
+
+# entire
+dly_prepost_all <- dly_all %>%
+  group_by(PID) %>%
+  # filter(any(Relapsed == 1)) %>%
+  mutate(postrelapse = as.numeric(day >= DaysTilRelapse),
+         outpatient = as.numeric(day > as.numeric(`Days inpatient`))) %>%
+  mutate(postrelapse = ifelse(is.na(postrelapse), 0, postrelapse))
+
+dly_prepost_all_c <- dly_prepost_all[complete.cases(dly_prepost_all$waketime),]
+
+# relapsers
+# mod <- lme(waketime ~ postrelapse + outpatient, random = ~1|PID, data = dly_prepost_c)
+# summary(mod)
+# 
+# mod <- lme(daily_mean_M10 ~ postrelapse + outpatient, random = ~1|PID, data = dly_prepost_c)
+# summary(mod)
+# 
+# mod <- lme(daily_mean_L5 ~ postrelapse + outpatient, random = ~1|PID, data = dly_prepost_c)
+# summary(mod)
+
+# entire
+mod <- lme(waketime ~ postrelapse + outpatient, random = ~1|PID, data = dly_prepost_all_c)
+summary(mod)
+mod <- lmer(waketime ~ postrelapse + outpatient + (1|PID), data = dly_prepost_all_c)
+confint(mod)
+
+mod <- lme(daily_mean_M10 ~ postrelapse + outpatient, random = ~1|PID, data = dly_prepost_all_c)
+summary(mod)
+
+mod <- lme(daily_mean_L5 ~ postrelapse + outpatient, random = ~1|PID, data = dly_prepost_all_c)
+summary(mod)
+
+mod <- lme(daily_RA ~ postrelapse + outpatient, random = ~1|PID, data = dly_prepost_all_c)
+summary(mod)
+
+# mod <- lmer(waketime ~ postrelapse + outpatient + (1|PID), data = dly_prepost_c)
+# predict(mod, newdata = data.frame(postrelapse = 1, outpatient = 1), re.form = NA) # predict() only works on lme4 objects not nlme
+
+# ggplot(dly_prepost, aes(x = day, y = daily_mean_L5, color = factor(postrelapse)))+
+#   geom_line(aes(group = PID))+
+#   geom_smooth()
+```
+
+## (Models): Discharge M10/L5/RA/waketime
+
+```{r}
+outpt_trans_daily <- dly_prepost_all %>% # this dataset has outpatient indicator
+  filter(PID %in% outpt_transition$PID) %>% # same 36 people as weekly IS/IV analysis
+  filter(!is.na(waketime)) %>% # complete cases (waketime, hours not complete on 1st day)
+  group_by(PID) %>%
+  filter(outpatient == 0 |
+           day <= min(day[outpatient == 1]) + 6) %>% # first outpatient week 
+  relocate(day, outpatient, PID)
+outpt_trans_daily
+
+mod <- lme(daily_mean_M10 ~ outpatient, random = ~ 1|PID, data = outpt_trans_daily)
+summary(mod)
+mod <- lmer(daily_mean_M10 ~ outpatient + (1|PID), data = outpt_trans_daily) # lmer object for profile CI
+confint(mod)
+
+mod <- lme(daily_mean_L5 ~ outpatient, random = ~ 1|PID, data = outpt_trans_daily)
+summary(mod)
+mod <- lmer(daily_mean_L5 ~ outpatient + (1|PID), data = outpt_trans_daily) # lmer object for profile CI
+confint(mod)
+
+mod <- lme(daily_RA ~ outpatient, random = ~ 1|PID, data = outpt_trans_daily)
+summary(mod)
+mod <- lmer(daily_RA ~ outpatient + (1|PID), data = outpt_trans_daily) # lmer object for profile CI
+confint(mod)
+
+mod <- lme(waketime ~ outpatient, random = ~ 1|PID, data = outpt_trans_daily)
+summary(mod)
+mod <- lmer(waketime ~ outpatient + (1|PID), data = outpt_trans_daily)
+confint(mod)
+```
+
+## BOXPLOT FIGURE
+
+```{r}
+IVhplot <- outpt_transition %>%
+  mutate(outpatient = factor(outpatient)) %>%
+  ggplot(aes(x = outpatient, y = IV_hourly, fill = factor(outpatient))) +
+  geom_boxplot(outlier.shape = NA)+
+  annotate("text", x = 2, y = 1, label = "*", size = 10) +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Intradaily variability (IV)") +
+  theme(legend.position = "none")+
+  ggtitle("IV")
+  
+
+ISplot <- outpt_transition %>%
+  ggplot(aes(x = factor(outpatient), y = IS, fill = factor(outpatient))) +
+  geom_boxplot(outlier.shape = NA) +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Interdaily stability (IS)") + 
+  theme(legend.position = "none")+
+  ggtitle("IS")
+
+
+m10plot <- outpt_trans_daily %>%
+  mutate(outpatient = factor(outpatient)) %>%
+  ggplot(aes(x = outpatient, y = daily_mean_M10, fill = factor(outpatient))) +
+  geom_boxplot(outlier.shape = NA)+
+  annotate("text", x = 2, y = 600, label = "*", size = 10) +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Mean of most active 10 h (M10)") +
+  theme(legend.position = "none")+
+  ggtitle("M10")
+
+l5plot <- 
+  outpt_trans_daily %>%
+  mutate(outpatient = factor(outpatient)) %>%
+  ggplot(aes(x = outpatient, y = daily_mean_L5, fill = factor(outpatient))) +
+  geom_boxplot(outlier.shape = NA)+
+    coord_cartesian(ylim = c(0, 40))+
+  annotate("text", x = 2, y = 32, label = "*", size = 10) +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Mean of least active 5 h (L5)") +
+  theme(legend.position = "none")+
+  ggtitle("L5")
+
+RAplot <-
+  outpt_trans_daily %>%
+  mutate(outpatient = factor(outpatient)) %>%
+  ggplot(aes(x = outpatient, y = daily_RA, fill = factor(outpatient))) +
+  geom_boxplot(outlier.shape = NA)+
+  annotate("text", x = 2, y = 600, label = "*", size = 10) +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Relative amplitude (RA)") +
+  theme(legend.position = "none")+
+  ggtitle("RA")
+
+wakeplot <- 
+outpt_trans_daily %>%
+  mutate(outpatient = factor(outpatient)) %>%
+  ggplot(aes(x = outpatient, y = waketime/3600, fill = factor(outpatient))) +
+  geom_boxplot(outlier.shape = NA)+
+  annotate("text", x = 2, y = 16, label = "*", size = 10) +
+  scale_x_discrete(labels = c("Inpatient", "Outpatient")) +
+  scale_fill_manual(values = c("#78cdd7", "#d66853"))+
+  labs(x = "", y = "Waketime (h)") +
+  theme(legend.position = "none")+
+  ggtitle("Waketime")
+
+
+ISplot + IVhplot + m10plot + l5plot + RAplot + wakeplot + plot_layout(ncol = 6) & theme(text = element_text(size = 14), axis.text = element_text(size = 14))
+
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/all6discharge.png", width = 18)
+```
+
+## Pre/post visuals
+
+#### waketime
+
+```{r}
+dly_prepost_c %>%
+  mutate(waketime_p = waketime/3600) %>%
+  ggplot(aes(x = day, y = waketime_p, fill = factor(postrelapse)), color = "grey")+
+  geom_point(shape = 21, size = 2)+
+  geom_line(aes(group = PID), alpha = 0.5)+
+  theme_bw()+
+  theme(legend.position = "top")+
+  facet_wrap(vars(PID))+
+  scale_fill_viridis_d(labels = c("Pre-relapse", "Post-relapse"), begin = 0.8, end = 0.2)+
+  labs(x = "Days", y = "Waketime (hour)", fill = "")
+
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-waketime-PID.png")
+
+dly_prepost_all_c
+
+
+# Relapse_day is an indicator that marks the day of relapse with 1 and is 0 o/w
+daily_prepost_forplot <- dly_prepost_all_c %>%
+  relocate(Date, PID, postrelapse, day) %>%
+  group_by(PID) %>%
+  group_by(PID, postrelapse) %>%
+  mutate(bkwd_day_count = 1:n()) %>%
+  mutate(bkwd_day_count2 = -1*(n():1)) %>%
+  mutate(bkwd_days = ifelse(postrelapse == 0, bkwd_day_count2, bkwd_day_count - 1)) %>%
+  relocate(bkwd_days) %>%
+  dplyr::select(-bkwd_day_count, -bkwd_day_count2)
+  # ggplot(aes(x = bkwd_days, y = as.numeric(PID))) +
+  # geom_point()
+
+## add the actual fitted mean value from the model
+mod <- lmer(waketime ~ postrelapse + outpatient + (1|PID), data = dly_prepost_all_c)
+modfit <- predict(mod, newdata = data.frame(postrelapse = c(0, 1), outpatient = c(1,1)), re.form = NA)
+
+ppwake_mean <- daily_prepost_forplot %>%
+  ungroup() %>%
+  group_by(bkwd_days) %>%
+  summarise(mean_wake_s = mean(waketime), mean_wake_h = mean(waketime/3600)) %>%
+  mutate(model_fitted_wake = if_else(bkwd_days >= 0, modfit[2], modfit[1])) %>%
+  mutate(model_fitted_wake_h = model_fitted_wake/3600)
+  
+daily_prepost_forplot %>%
+  filter(outpatient == 1) %>%
+  ggplot(aes(x = bkwd_days, y = waketime/3600))+
+  coord_cartesian(xlim = c(-28, 20)) +
+  geom_line(aes(group = PID), alpha = 0.1) +
+  geom_line(inherit.aes = F, data = ppwake_mean, aes(x = bkwd_days, y = mean_wake_h), size = 1.5, alpha = 0.5) +
+  geom_point(inherit.aes = F, data = ppwake_mean, aes(x = bkwd_days, y = mean_wake_h), size = 3) +
+   geom_line(inherit.aes = F, data = ppwake_mean, aes(x = bkwd_days, y = model_fitted_wake_h), size = 1.5, alpha = 0.5, color = "#254e9e")+
+   geom_point(inherit.aes = F, data = ppwake_mean, aes(x = bkwd_days, y = model_fitted_wake_h), size = 3, color = "#254e9e") +
+  geom_segment(x = -0.5, y = 0, xend = -0.5, yend = 20, linetype = 2) +
+  annotate("text", x = -0.5, y = 21, label = "Relapse / censor", size = 6) +
+  labs(x = "Days until relapse or study end", y = "Waketime (hour)") +
+  annotate("text", x = 2, y = 17, label = "Unadjusted weekly means", hjust = 0, size = 6) +
+  annotate("text", x = 2, y = 18, label = "Model-based mean estimates", color = "#254e9e", hjust = 0, size = 6) +
+  annotate("text", x = 10, y = 12.5, label = "*", size = 14, color = "#254e9e") +
+  theme(text = element_text(size = 16), 
+         axis.text = element_text(size = 16))
+
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-waketime-daily-popn-avg-poster.png", width = 10)
+```
+
+#### IS/IV
+
+```{r}
+# these plots are limited to relapsers (supplement spaghetti plots)
+
+# dly_prepost %>%
+#   ggplot(aes(x = day, y = daily_mean_L5, fill = factor(postrelapse)), color = "grey")+
+#   geom_point(shape = 21, size = 2)+
+#   geom_line(aes(group = PID), alpha = 0.5)+
+#   theme_bw()+
+#   theme(legend.position = "top")+
+#   facet_wrap(vars(PID))+
+#   scale_fill_viridis_d(labels = c("Pre-relapse", "Post-relapse"), begin = 0.8, end = 0.2)+
+#   labs(x = "Days", y = "L5", fill = "")
+# 
+# ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-L5-PID.png")
+# 
+# dly_prepost %>%
+#   ggplot(aes(x = day, y = daily_mean_M10, color = postrelapse))+
+#   geom_point()+
+#   facet_wrap(vars(PID))
+# 
+prepost %>%
+  ggplot(aes(x = PID_week_counter, y = IV_hourly, fill = factor(postrelapse)), color = "grey")+
+  geom_point(shape = 21, size = 3)+
+  geom_line(aes(group = PID), alpha = 0.5)+
+  theme_bw()+
+  theme(legend.position = "top")+
+  facet_wrap(vars(PID))+
+  scale_fill_viridis_d(labels = c("Pre-relapse", "Post-relapse"), begin = 0.8, end = 0.2)+
+  labs(x = "Weeks", y = "IV (hourly fragmentation)", fill = "")
+# ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-IVhourly-PID.png")
+
+## longitudinal IV plot
+ppall_mean <- prepost_all %>%
+  group_by(bkwd_week_counter) %>%
+  summarise(meanIV = mean(IV_hourly))
+
+## add the actual fitted mean value from the model!
+mod <- lmer(IV_hourly ~ postrelapse + outpatient + (1|PID), data = prepost_all)
+modfit <- predict(mod, newdata = data.frame(postrelapse = c(0, 1), outpatient = c(1,1)), re.form = NA)
+ppall_mean <- ppall_mean %>%
+  mutate(model_fitted_meanIV = if_else(bkwd_week_counter >= 0, modfit[2], modfit[1]))
+
+prepost_all %>%
+  filter(outpatient == 1) %>%
+  ggplot(aes(x = bkwd_week_counter, y = IV_hourly, fill = factor(postrelapse))) +
+  geom_line(aes(group = PID), alpha = 0.1) +
+  coord_cartesian(xlim = c(-4,1)) +
+  geom_line(inherit.aes = F, data = ppall_mean, aes(x = bkwd_week_counter, y = meanIV), size = 1.5, alpha = 0.5) +
+  geom_point(inherit.aes = F, data = ppall_mean, aes(x = bkwd_week_counter, y = meanIV), size = 3) +
+  geom_line(inherit.aes = F, data = ppall_mean, aes(x = bkwd_week_counter, y = model_fitted_meanIV), size = 1.5, alpha = 0.5, color = "#254e9e")+
+  geom_point(inherit.aes = F, data = ppall_mean, aes(x = bkwd_week_counter, y = model_fitted_meanIV), size = 3, color = "#254e9e") +
+  geom_segment(x = -1, y = 0, xend = -1, yend = 1.125, linetype = 2) +
+  annotate("text", x = -1, y = 1.1625, label = "Relapse / censor", size = 6) +
+  labs(x = "Weeks until relapse or study end", y = "Intradaily variability (IV)") +
+  annotate("text", x = -.75, y = 0.85, label = "Unadjusted weekly means", hjust = 0, size = 6) +
+  annotate("text", x = -.75, y = 0.9, label = "Model-based mean estimates", color = "#254e9e", hjust = 0, size = 6) +
+  annotate("text", x = 0.5, y = 0.625, label = "*", size = 14, color = "#254e9e") +
+  theme(text = element_text(size = 16), 
+        axis.text = element_text(size = 16))
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-longit-iv-poster.png", width = 10, height = 7)
+
+## longitudinal IS plot
+ppall_meanIS <- prepost_all %>%
+  group_by(bkwd_week_counter) %>%
+  summarise(meanIS = mean(IS))
+
+## add the actual fitted mean value from the model!
+mod <- lmer(IS ~ postrelapse + outpatient + (1|PID), data = prepost_all)
+modfit <- predict(mod, newdata = data.frame(postrelapse = c(0, 1), outpatient = c(1,1)), re.form = NA)
+ppall_meanIS <- ppall_meanIS %>%
+  mutate(model_fitted_meanIS = if_else(bkwd_week_counter >= 0, modfit[2], modfit[1]))
+
+prepost_all %>%
+  filter(outpatient == 1) %>%
+  ggplot(aes(x = bkwd_week_counter, y = IS, fill = factor(postrelapse))) +
+  geom_line(aes(group = PID), alpha = 0.1) +
+  coord_cartesian(xlim = c(-4,1)) +
+  geom_line(inherit.aes = F, data = ppall_meanIS, aes(x = bkwd_week_counter, y = meanIS), size = 1.5, alpha = 0.5) +
+  geom_point(inherit.aes = F, data = ppall_meanIS, aes(x = bkwd_week_counter, y = meanIS), size = 3) +
+  geom_line(inherit.aes = F, data = ppall_meanIS, aes(x = bkwd_week_counter, y = model_fitted_meanIS), size = 1.5, alpha = 0.5, color = "#254e9e")+
+  geom_point(inherit.aes = F, data = ppall_meanIS, aes(x = bkwd_week_counter, y = model_fitted_meanIS), size = 3, color = "#254e9e") +
+  geom_segment(x = -1, y = 0, xend = -1, yend = 1.125, linetype = 2) +
+  annotate("text", x = -1, y = 1.1625, label = "Relapse / censor", size = 6) +
+  labs(x = "Weeks until relapse or study end", y = "Interdaily stability (IS)") +
+  annotate("text", x = -.75, y = 0.85, label = "Unadjusted weekly means", hjust = 0, size = 6) +
+  annotate("text", x = -.75, y = 0.9, label = "Model-based mean estimates", color = "#254e9e", hjust = 0, size = 6) +
+  theme(text = element_text(size = 16), 
+        axis.text = element_text(size = 16))
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-longit-IS.png", width = 10, height = 7)
+
+## IV relapse boxplot
+prepost_all %>%
+  ggplot(aes(x = factor(postrelapse), y = IV_hourly, fill = factor(postrelapse)))+
+  geom_boxplot(alpha = 0.5) + #(width = 0.3, size = 1.5, fatten = 1.5, color = "grey") +
+  scale_fill_viridis_d(begin = 0.15, end = 0.6) +
+  theme(legend.position = "none") +
+  scale_x_discrete(labels = c("Pre-relapse", "Post-relapse")) +
+  labs(x = "", y = "Intradaily variability (IV)") +
+  annotate("text", x = 2, y = 1, label = "*", size = 14) +
+  theme(text = element_text(size = 16), axis.text = element_text(size = 14))
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-boxplot-simple-IV.png", width = 5)  
+
+## IS relapse boxplot
+prepost_all %>%
+  ggplot(aes(x = factor(postrelapse), y = IS, fill = factor(postrelapse)))+
+  geom_boxplot(alpha = 0.5) + #(width = 0.3, size = 1.5, fatten = 1.5, color = "grey") +
+  scale_fill_viridis_d(begin = 0.15, end = 0.6) +
+  theme(legend.position = "none") +
+  scale_x_discrete(labels = c("Pre-relapse", "Post-relapse")) +
+  labs(x = "", y = "Interdaily stability (IS)") +
+  theme(text = element_text(size = 16), axis.text = element_text(size = 14))
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-boxplot-simple-IS.png", width = 5) 
+
+# prepost %>%
+#   ggplot(aes(x = PID_week_counter, y = IV, fill = factor(postrelapse)), color = "grey")+
+#   geom_point(shape = 21, size = 3)+
+#   geom_line(aes(group = PID), alpha = 0.5) +
+#   theme_bw()+
+#   theme(legend.position = "top")+
+#   facet_wrap(vars(PID))+
+#   scale_fill_viridis_d(labels = c("Pre-relapse", "Post-relapse"), begin = 0.8, end = 0.2)+
+#   labs(x = "Weeks", y = "IV (minute-to-minute fragmentation)", fill = "")
+# 
+# ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-relapse-IV-PID.png")
+```
+
+## Phys Activity
+
+Abandoned for now
+
+Use daily_all object from data wrangling file
+
+```{r}
+# daily_all <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/daily_all.rds")
+# 
+# daily_phys <- left_join(daily_all, alc, by = c("PID" = "ID")) %>%
+#   mutate(Relapsed = if_else(!is.na(DaysTilRelapse), 1, 0)) %>%
+#   mutate(Relapse_day = ifelse(DaysTilRelapse == day, 1, 0)) %>%
+#   group_by(PID) %>%
+#   mutate(End_Day = max(day)) %>%
+#   mutate(End_Day = ifelse(Relapsed == 1, DaysTilRelapse, End_Day)) %>%
+#   mutate(postrelapse = as.numeric(day >= DaysTilRelapse),
+#          outpatient = as.numeric(day > as.numeric(`Days inpatient`)))
+# 
+# daily_phys <- daily_phys %>%
+#   mutate(postrelapse = ifelse(is.na(postrelapse), 0, postrelapse))
+# 
+# # ggplot(daily_phys, aes(x = day, y = Vigorous, color = postrelapse))+
+# #   geom_line(aes(group = PID))+
+# #   facet_wrap(vars(Relapsed))
+# 
+# # limited to relapsers
+# phys_prepost <- daily_phys %>%
+#   group_by(PID) %>%
+#   filter(Relapsed == 1) %>%
+#   filter(day != 1) %>% # day 1 is incomplete since they start at 5pm (also why waketime !day1)
+#   mutate(Vigorous = ifelse(is.na(Vigorous), 0, Vigorous))
+# 
+# # entire cohort
+# phys_prepost_all <- daily_phys %>%
+#   group_by(PID) %>%
+#  # filter(Relapsed == 1) %>%
+#   filter(day != 1) %>%
+#   mutate(Vigorous = ifelse(is.na(Vigorous), 0, Vigorous))
+# 
+# phys_until <- daily_phys %>%
+#   filter(day <= End_Day)
+# 
+# mod <- glmer(Relapsed ~ Moderate + (1|PID), data = phys_until, family = "binomial")
+# summary(mod)
+# 
+# # relapsers
+# mod <- lme(Sedentary ~ postrelapse + outpatient, random = ~1|PID, data = phys_prepost)
+# summary(mod)
+# 
+# # entire cohort
+# mod <- lme(Sedentary ~ postrelapse + outpatient, random = ~1|PID, data = phys_prepost_all)
+# summary(mod)
+# mod <- lmer(Sedentary ~ postrelapse + outpatient + (1|PID), data = phys_prepost_all)
+# confint(mod)
+# 
+# phys_prepost %>%
+#   ggplot(aes(x = day, y = Sedentary, fill = factor(postrelapse)), color = "grey")+
+#   geom_point(shape = 21, size = 2)+
+#   geom_line(aes(group = PID), alpha = 0.5)+
+#   theme_bw()+
+#   theme(legend.position = "top")+
+#   facet_wrap(vars(PID))+
+#   scale_fill_viridis_d(labels = c("Pre-relapse", "Post-relapse"), begin = 0.8, end = 0.2)+
+#   labs(x = "Days", y = "Sedentary minutes", fill = "")
+# 
+# ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/prepost-phys-activity.png")
+```
+
+## Subjective sleep measures
+
+Note: ignore the demographics in this file, stick with the ones we already have (e.g. want age computed by init consent date - dob, here it is not)
+
+```{r}
+sm <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/14-CC-0143_Sleep_and_TLFB_measurse.csv")
+keeprs <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/keeprs.rds")
+
+select <- dplyr::select
+
+subjsleep <- sm %>%
+  filter(ID %in% keeprs$id) %>%
+  select(ID, "datet1", "datet2", contains("scoret"), contains("finalt"), -ends_with("a"))
+
+subjsleep_long <- subjsleep %>%
+  mutate(across(c("PSQIscoret1", "PSQIscoret2", "dbasfinalt1", "dbasfinalt2", "sesfinalt1", "sesfinalt2", "srbqfinalt1", "srbqfinalt2", "epsfinalt1", "epsfinalt2"), ~ as.character(.x))) %>%
+  pivot_longer(cols = c("PSQIscoret1", "PSQIscoret2", "dbasfinalt1", "dbasfinalt2", "sesfinalt1", "sesfinalt2", "srbqfinalt1", "srbqfinalt2", "epsfinalt1", "epsfinalt2"),
+              names_to = "measure",
+              values_to = "score") %>%
+  mutate(timepoint = if_else(substr(measure, nchar(measure), nchar(measure)) == 1,
+                             "t1",
+                             "t2"))
+
+subjsleep_long <- subjsleep_long %>%
+  mutate(testname = case_when(
+    substr(measure, 1, 4) == "PSQI" ~ "PSQI",
+    substr(measure, 1, 4) == "dbas" ~ "dbas",
+    substr(measure, 1, 3) == "ses" ~ "ses",
+    substr(measure, 1, 4) == "srbq" ~ "srbq",
+    substr(measure, 1, 3) == "eps" ~ "eps")) %>%
+  mutate(Relapse = ifelse(ID %in% alc$ID, 1, 0)) %>%
+  mutate(score = as.numeric(score))
+```
+
+```{r}
+ggplot(subjsleep_long, aes(x = timepoint, y = score, color = factor(Relapse)))+
+  geom_line(aes(group = ID)) +
+  facet_wrap(vars(testname, Relapse), scales = "free")+
+  geom_smooth(method = "lm") 
+```
+
+### Pre/post analysis: t1 vs t2
+
+```{r}
+# psqi
+psqiset <- subjsleep_long %>%
+  filter(testname == "PSQI") %>%
+  group_by(ID) %>%
+  filter(all(!is.na(score)))
+
+wilcox.test(score ~ timepoint, paired = T, data = psqiset)
+
+# dbas
+dbasset <- subjsleep_long %>%
+  filter(testname == "dbas") %>%
+  group_by(ID) %>%
+  filter(all(!is.na(score)))
+
+wilcox.test(score ~ timepoint, paired = T, data = dbasset)
+
+# ses
+sesset <- subjsleep_long %>%
+  filter(testname == "ses") %>%
+  group_by(ID) %>%
+  filter(all(!is.na(score)))
+
+wilcox.test(score ~ timepoint, paired = T, data = sesset)
+
+# srbq
+srbqset <- subjsleep_long %>%
+  filter(testname == "srbq") %>%
+  group_by(ID) %>%
+  filter(all(!is.na(score)))
+
+wilcox.test(score ~ timepoint, paired = T, data = srbqset)
+
+# eps
+epsset <- subjsleep_long %>%
+  filter(testname == "eps") %>%
+  group_by(ID) %>%
+  filter(all(!is.na(score)))
+
+wilcox.test(score ~ timepoint, paired = T, data = epsset)
+```
+
+### Pre/post analysis: group*time interaction
+
+First illustrating a point here: for pre/post data, with only one set of pre/post values per participant, you don't need a random intercept term for repeated measures within each participant. You can imagine a plot of scores from t1 to t2 with all the patients shown (a bunch of lines from t1 to t2). If they each had a random intercept, it would just be their t1 values. 
+
+```{r}
+# psqi
+mod <- lmer(score ~ timepoint + Relapse + timepoint*Relapse + (1|ID), data = psqiset)
+mod2 <- lm(score ~ timepoint + Relapse + timepoint*Relapse, data = psqiset)
+summary(mod)
+summary(mod2)
+
+confint(mod) # are these profile? yes says 'Computing profile confidence intervals ...'; stackoverflow: may depend on MASS loaded
+confint(mod2) # not profile (confint has different behavior on lmer vs lm model objects)
+
+# dbas
+mod <- lm(score ~ timepoint + Relapse + timepoint*Relapse, data = dbasset)
+summary(mod)
+
+# ses
+mod <- lm(score ~ timepoint + Relapse + timepoint*Relapse, data = sesset)
+summary(mod)
+
+# srbq
+mod <- lm(score ~ timepoint + Relapse + timepoint*Relapse, data = srbqset)
+summary(mod)
+
+# eps
+mod <- lm(score ~ timepoint + Relapse + timepoint*Relapse, data = epsset)
+summary(mod)
+
+```
+
+
+### Pre/post analysis: t1 as a covariate, t2 as dependent, test group
+
+Yes this is very redundant but oh well.
+
+```{r}
+# psqi
+anc <- psqiset %>%
+  ungroup() %>%
+  pivot_wider(names_from = timepoint, 
+              values_from = score) %>%
+  group_by(ID) %>%
+  fill(t1) %>%
+  fill(t2, .direction = "up") %>%
+  distinct(ID, .keep_all = T)
+
+mod <- lm(t2 ~ Relapse + t1, data = anc)
+summary(mod)
+
+# dbas
+anc <- dbasset %>%
+  ungroup() %>%
+  pivot_wider(names_from = timepoint, 
+              values_from = score) %>%
+  group_by(ID) %>%
+  fill(t1) %>%
+  fill(t2, .direction = "up") %>%
+  distinct(ID, .keep_all = T)
+
+mod <- lm(t2 ~ Relapse + t1, data = anc)
+summary(mod)
+
+# ses
+anc <- sesset %>%
+  ungroup() %>%
+  pivot_wider(names_from = timepoint, 
+              values_from = score) %>%
+  group_by(ID) %>%
+  fill(t1) %>%
+  fill(t2, .direction = "up") %>%
+  distinct(ID, .keep_all = T)
+
+mod <- lm(t2 ~ Relapse + t1, data = anc)
+summary(mod)
+
+# srbq
+anc <- srbqset %>%
+  ungroup() %>%
+  pivot_wider(names_from = timepoint, 
+              values_from = score) %>%
+  group_by(ID) %>%
+  fill(t1) %>%
+  fill(t2, .direction = "up") %>%
+  distinct(ID, .keep_all = T)
+
+mod <- lm(t2 ~ Relapse + t1, data = anc)
+summary(mod)
+
+# eps
+anc <- epsset %>%
+  ungroup() %>%
+  pivot_wider(names_from = timepoint, 
+              values_from = score) %>%
+  group_by(ID) %>%
+  fill(t1) %>%
+  fill(t2, .direction = "up") %>%
+  distinct(ID, .keep_all = T)
+
+mod <- lm(t2 ~ Relapse + t1, data = anc)
+summary(mod)
+```
+
+## Table 1
+
+```{r}
+library(tableone)
+# library(visR)
+# library(gt)
+```
+```{r}
+t1test <- data %>%
+  distinct(PID, .keep_all = T) %>%
+  mutate(Marital = case_when(
+    MaritalStatus == "Separated" | MaritalStatus == "Divorced" | MaritalStatus =="Widowed" ~ "Separated/Divorced/Widowed",
+    TRUE ~ MaritalStatus))
+
+dput(names(data))
+
+meldata <- readxl::read_excel("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/DATA/FINAL/Clinical Data from Melanie 14-CC-0143 3.8.19.xlsx")
+meldata <- meldata %>%
+  mutate(ID = ifelse(ID == "59", "59a", ID)) %>%
+  filter(ID %in% data$PID) %>%
+  select(ID, contains("PTSD_Current")) %>%
+  rowwise() %>%
+  mutate(PTSD = min(PTSD_Current_S4, PTSD_Current_S5, na.rm = T)) %>%
+  mutate(PTSD = ifelse(is.infinite(PTSD), NA, PTSD)) %>%
+  select(ID, PTSD)
+meldata
+
+t1test <- left_join(t1test, meldata, by = c("PID" = "ID"))
+
+summvars <- c("Age", "Gender", "Ethnicity", "Marital", "moodDisorder?", "PTSD", "Days inpatient", "DST_change", 
+"Race")
+# "TotalDrinks_28Days", "TotalDrinks_wk1", 
+#"TotalDrinks_wk2", "TotalDrinks_wk3", "TotalDrinks_wk4", "DaysTilRelapse")
+
+smallcellvars <- c("Ethnicity", "Marital", 
+"Race", "moodDisorder?", "PTSD")
+
+nonnorm <- c("Days inpatient", "Age")
+
+catvars <- c("Gender", "moodDisorder?", "DST_change", "PTSD")
+
+tbl <- CreateTableOne(data = t1test, vars = summvars, factorVars = catvars, strata = "Relapsed", smd = T)
+
+tbl2 <- print(tbl, smd = T, noSpaces = T, exact = smallcellvars, nonnormal = nonnorm) # print() is required for write.csv to work (get mtx object)
+
+write.csv(tbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/table1_v2.csv")
+
+tbl2
+```
+
+## (Table) circadian vars pre/post discharge
+
+stratify pre/post using outpatient variable
+IS/IV
+Need to 1st create a df to give to tableone that will give statistically valid results
+
+```{r}
+data_dis <- data %>%
+  group_by(PID, outpatient) %>%
+  summarise(mean_IV = mean(IV),
+            mean_IV_h = mean(IV_hourly),
+            mean_IS = mean(IS))
+data_dis
+
+# vars are fairly symmetrical
+hist(data_dis$mean_IS)
+hist(data_dis$mean_IV)
+hist(data_dis$mean_IV_h) # least symm
+
+# summvars <- c("IV", "IV_hourly", "IS")
+summvars <- c("mean_IV", "mean_IV_h", "mean_IS")
+tbl <- CreateTableOne(data = data_dis, vars = summvars, strata = "outpatient")
+tbl2 <- print(tbl, smd = T, noSpaces = T, test = F)
+tbl2
+
+write.csv(tbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/table2_disch.csv")
+```
+
+strata outpatient (needs to be created)
+```{r}
+dly_all_dis <- dly_all %>%
+  mutate(outpatient = as.numeric(day > as.numeric(`Days inpatient`))) %>%
+  group_by(PID, outpatient) %>%
+  summarise(mean_L5 = mean(daily_mean_L5, na.rm = T),
+            mean_M10 = mean(daily_mean_M10, na.rm = T),
+            mean_RA = mean(daily_RA, na.rm = T),
+            mean_wake = mean(waketime, na.rm = T)/3600) # for easy interpretation (hours)
+
+dly_all_dis %>% filter(outpatient == 0)
+
+summvars <- c("mean_L5", "mean_M10", "mean_RA", "mean_wake")
+tbl <- CreateTableOne(data = dly_all_dis, vars = summvars, strata = "outpatient")
+tbl2 <- print(tbl, smd = T, noSpaces = T, test = F)
+tbl
+write.csv(tbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/table2_part2_disch.csv")
+```
+
+
+## (Table) circadian pre/post relapse
+
+strata postrelapse for both of these
+is/iv
+```{r}
+prepost_all_rel <- prepost_all %>%
+  group_by(PID, postrelapse) %>%
+  summarise(mean_IV = mean(IV),
+            mean_IV_h = mean(IV_hourly),
+            mean_IS = mean(IS))
+prepost_all_rel
+
+summvars <- c("mean_IV", "mean_IV_h", "mean_IS")
+tbl <- CreateTableOne(data = prepost_all_rel, vars = summvars, strata = "postrelapse")
+tbl2 <- print(tbl, smd = T, noSpaces = T, test = F)
+tbl2
+
+write.csv(tbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/table3_rel.csv")
+```
+
+m10/l5/wake
+```{r}
+dly_prepost_all_rel <- dly_prepost_all %>%
+  group_by(PID, postrelapse) %>%
+  summarise(mean_L5 = mean(daily_mean_L5, na.rm = T),
+            mean_M10 = mean(daily_mean_M10, na.rm = T),
+            mean_RA = mean(daily_RA, na.rm = T),
+            mean_wake = mean(waketime, na.rm = T)/3600) # for easy interpretation (hours)
+dly_prepost_all_rel
+
+summvars <- c("mean_L5", "mean_M10", "mean_RA", "mean_wake")
+tbl <- CreateTableOne(data = dly_prepost_all_rel, vars = summvars, strata = "postrelapse")
+tbl2 <- print(tbl, smd = T, noSpaces = T, test = F)
+write.csv(tbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/table3_part2_rel.csv")
+```
+
+
+## (Table) Circadian by relapse status overall
+
+```{r}
+data_rel <- data %>%
+  group_by(PID, Relapsed) %>%
+  summarise(mean_IV = mean(IV),
+            mean_IV_h = mean(IV_hourly),
+            mean_IS = mean(IS))
+
+hist(data_rel$mean_IS)
+hist(data_rel$mean_IV)
+hist(data_rel$mean_IV_h)
+
+summvars <- c("mean_IV", "mean_IV_h", "mean_IS")
+tbl <- CreateTableOne(data = data_rel, vars = summvars, strata = "Relapsed")
+tbl2 <- print(tbl, smd = T, noSpaces = T)
+tbl2
+
+write.csv(tbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/table4_reloverall.csv")
+
+```
+
+```{r}
+dly_prepost_all_rel <- dly_prepost_all %>%
+  group_by(PID, Relapsed) %>%
+  summarise(mean_L5 = mean(daily_mean_L5, na.rm = T),
+            mean_M10 = mean(daily_mean_M10, na.rm = T),
+            mean_RA = mean(daily_RA, na.rm = T),
+            mean_wake = mean(waketime, na.rm = T)/3600) # for easy interpretation (hours)
+dly_prepost_all_rel
+
+hist(dly_prepost_all_rel$mean_L5)
+hist(dly_prepost_all_rel$mean_M10)
+hist(dly_prepost_all_rel$mean_wake)
+hist(dly_prepost_all_rel$mean_RA)
+
+summvars <- c("mean_L5", "mean_M10", "mean_RA", "mean_wake")
+tbl <- CreateTableOne(data = dly_prepost_all_rel, vars = summvars, strata = "Relapsed")
+tbl2 <- print(tbl, smd = T, noSpaces = T)
+write.csv(tbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/table4_part2_reloverall.csv")
+```
+
+
+## (Table) Alcohol measures
+
+4/1/24 email from Jen
+
+```{r}
+drk <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/14-CC-0143_Alcohol_measures.csv")
+tlfb <- read_csv("//cc0pisilon.cc.nih.gov/Shares/OD/TBHD/14-CC-0143/0_14-CC-0143_circadian/DATA/14-CC-0143_Sleep_and_TLFB_measurse.csv")
+
+drk$`Participant ID`[drk$`Participant ID` == 59] <- "59a"
+
+drinks <- left_join(drk, alc, by = c("Participant ID" = "ID"))
+drinks$Relapsed <- ifelse(!is.na(drinks$DaysTilRelapse), 1, 0)
+
+keeprs <- readRDS("C:/Users/hughesan/Documents/R-Hughes/actigraphy-R-objects/keeprs.rds")
+
+drinks <- drinks %>%
+  filter(`Participant ID` %in% keeprs$id | `Participant ID` == "59a") %>%
+  select(-Age, -Race)
+
+library(tableone)
+
+dput(names(drinks))
+
+summvars <- c("Total_Audit_Score", "ADS_Score", "INITIAL_CIWA", "Inpt_PACS_Day_05", "Inpt_CPRS_Anxiety_Day_02", "Inpt_CPRS_Depression_Day_02", "Outpt_PACS_Week_01", "Outpt_CPRS_Anxiety_Week_01", "Oupt_CPRS_Depression_Week_01", "TotalDrinks_28Days", "DaysTilRelapse" ) 
+
+hist(drinks$Total_Audit_Score)
+hist(drinks$ADS_Score)
+hist(drinks$INITIAL_CIWA)
+hist(drinks$Inpt_PACS_Day_05)
+hist(drinks$Inpt_CPRS_Anxiety_Day_02)
+hist(drinks$Inpt_CPRS_Depression_Day_02)
+hist(drinks$Outpt_PACS_Week_01)
+hist(drinks$Outpt_CPRS_Anxiety_Week_01)
+hist(drinks$Oupt_CPRS_Depression_Week_01)
+hist(drinks$TotalDrinks_28Days)
+hist(drinks$DaysTilRelapse)
+
+nonnorms <- c("Total_Audit_Score", "ADS_Score", "INITIAL_CIWA", "Inpt_PACS_Day_05", "Inpt_CPRS_Anxiety_Day_02", "Inpt_CPRS_Depression_Day_02", "Outpt_PACS_Week_01", "Outpt_CPRS_Anxiety_Week_01", "Oupt_CPRS_Depression_Week_01", "TotalDrinks_28Days", "DaysTilRelapse")
+
+t <- CreateTableOne(data = drinks, vars = summvars, strata = "Relapsed")
+t2 <- print(t, noSpaces = T, smd = T, nonnormal = nonnorms)
+write.csv(t2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/alc_main_tbl.csv")
+```
+
+*NOTE* to get averages by measure, use longit dataset created below (scroll down). Mean across columns even with rowwise is not behaving correctly and is instead giving the first value in the below code.
+
+```{r}
+# drinks %>%
+#   rowwise() %>%
+#   mutate(Inpatient_PACS_avg = mean(Inpt_PACS_Day_05, Inpt_PACS_Day_12, Inpt_PACS_Day_19, Inpt_PACS_Day_26, Inpt_PACS_Day_33, na.rm = T)) %>%
+#   mutate(Inpatient_Anxiety_avg = mean(Inpt_CPRS_Anxiety_Day_02, Inpt_CPRS_Anxiety_Day_09, Inpt_CPRS_Anxiety_Day_16, Inpt_CPRS_Anxiety_Day_23, Inpt_CPRS_Anxiety_Day_30)) %>%
+#   relocate(Inpatient_Anxiety_avg)
+```
+
+
+#### Longitudinal
+
+Abandoned in favor of alc meas summary table formed by the block above
+
+```{r}
+drinks_long <- drinks %>%
+  select(-TotalDrinks_28Days, -TotalDrinks_wk1, -TotalDrinks_wk2, -TotalDrinks_wk3, -TotalDrinks_wk4) %>%
+  pivot_longer(cols = c("DAY_1_MAX", "DAY_2_MAX", "DAY_3_MAX", "DAY_4_MAX", 
+"Inpt_PACS_Day_05", "Inpt_PACS_Day_12", "Inpt_PACS_Day_19", 
+"Inpt_PACS_Day_26", "Inpt_PACS_Day_33", "Inpt_CPRS_Anxiety_Day_02",
+"Inpt_CPRS_Anxiety_Day_09", "Inpt_CPRS_Anxiety_Day_16", "Inpt_CPRS_Anxiety_Day_23", 
+"Inpt_CPRS_Anxiety_Day_30", 
+"Inpt_CPRS_Depression_Day_02", "Inpt_CPRS_Depression_Day_09", 
+"Inpt_CPRS_Depression_Day_16", "Inpt_CPRS_Depression_Day_23", 
+"Inpt_CPRS_Depression_Day_30", 
+"Outpt_PACS_Week_01", "Outpt_PACS_Week_02", 
+"Outpt_PACS_Week_04", "Outpt_PACS_Week_08", "Outpt_PACS_Week_12",
+"Outpt_CPRS_Anxiety_Week_01", "Outpt_CPRS_Anxiety_Week_02", "Outpt_CPRS_Anxiety_Week_04", 
+"Outpt_CPRS_Anxiety_Week_08", "Outpt_CPRS_Anxiety_Week_12", "Oupt_CPRS_Depression_Week_01", 
+"Outpt_CPRS_Depression_Week_02", "Outpt_CPRS_Depression_Week_04", 
+"Outpt_CPRS_Depression_Week_08", "Outpt_CPRS_Depression_Week_12")) %>%
+  mutate(day = as.numeric(substr(name, nchar(name)-1, nchar(name)))) %>%
+  mutate(day = ifelse(substr(name, 1, 3) == "DAY", substr(name, 5, 5), day)) %>%
+  mutate(week = ifelse(substr(name, 1, 2) == "Ou", day, NA)) %>%
+  mutate(day = ifelse(!is.na(week), NA, day)) %>%
+  mutate(day = as.numeric(day),
+         week = as.numeric(week)) %>%
+  mutate(measure = case_when(
+    substr(name, 1, 4) == "DAY_" ~ "ciwa",
+    substr(name, 1, 9) == "Inpt_PACS" ~ "inpt_pacs",
+    substr(name, 1, 11) == "Inpt_CPRS_A" ~ "inpt_anx",
+    substr(name, 1, 11) == "Inpt_CPRS_D" ~ "inpt_dep",
+    substr(name, 1, 10) == "Outpt_PACS" ~ "out_pacs",
+    substr(name, 1, 12) == "Outpt_CPRS_A" ~ "out_anx",
+    substr(name, 1, 12) == "Outpt_CPRS_D" | substr(name, 1, 11) == "Oupt_CPRS_D" ~ "out_dep")) %>%
+  mutate(PID = `Participant ID`)
+  
+    
+```
+
+
+
+```{r}
+ggplot(drinks_long, aes(x = day, y = value, color = factor(Relapsed)))+
+  #geom_line(aes(group = `Participant ID`))+
+  geom_smooth()+
+  facet_wrap(vars(measure), scales = "free")
+# no longit data for out_ measures? these are weekly not daily
+
+ggplot(drinks_long %>%
+         filter(measure %in% c("ciwa", "inpt_anx", "inpt_dep", "inpt_pacs")), 
+       aes(x = day, y = value, color = factor(Relapsed)))+
+  geom_smooth()+
+  facet_wrap(vars(measure), scales = "free", 
+             labeller = as_labeller(c(`ciwa` = "CIWA", 
+                                      `inpt_anx` = "Inpatient Anxiety", 
+                                      `inpt_dep` = "Inpatient Depression", 
+                                      `inpt_pacs` = "Inpatient PACS"))) +
+  scale_color_viridis_d(begin = 0.1, end = 0.6, labels = c("Did not relapse", "Relapsed")) +
+  labs(x = "Days", y = "Measure value", color = "Relapse status")
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/alc_measures_longit_inpt_daily.png")
+
+drinks_long %>%
+  filter(measure %in% c("out_anx", "out_dep", "out_pacs")) %>%
+  filter(!is.na(value)) %>%
+  ggplot(aes(x = week, y = value, color = factor(Relapsed)))+
+  geom_smooth()+
+  facet_wrap(vars(measure), scales = "free",
+             ncol = 2,
+             labeller = as_labeller(c(`out_anx` = "Outpatient Anxiety",
+                                      `out_dep` = "Outpatient Depression",
+                                      `out_pacs` = "Outpatient PACS"))) +
+  scale_color_viridis_d(begin = 0.1, end = 0.6, labels = c("Did not relapse", "Relapsed")) +
+  labs(x = "Weeks", y = "Measure value", color = "Relapse status")
+ggsave("C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/alc_measures_longit_outpt_weekly.png")  
+```
+
+#### (Models) longit alc meas
+
+On hold
+
+```{r}
+# ciwa longitudinal relapsers vs nonrelapsers
+ciwa_long <- drinks_long %>%
+  filter(measure == "ciwa") %>%
+  filter(!is.na(value))
+
+# mod <- glmer(Relapsed ~ day*value + (1 | PID), data = ciwa_long, family = "binomial")
+# summary(mod)
+
+mod <- lme(value ~ Relapsed*day, random = ~1|PID, data = ciwa_long)
+summary(mod)
+
+# inpt pacs
+pacs_long <- drinks_long %>%
+  filter(measure == "inpt_pacs") %>%
+  filter(!is.na(value))
+
+mod <- lme(value ~ Relapsed*day, random = ~1|PID, data = pacs_long)
+summary(mod)
+
+# inpt anx
+anxlong <- drinks_long %>%
+  filter(measure == "inpt_anx") %>%
+  filter(!is.na(value)) # complete cases needed for nlme::lme
+
+mod <- lmer(value ~ Relapsed + (1|PID), data = anxlong)
+summary(mod)
+
+mod <- lme(value ~ Relapsed*day, random = ~1|PID, data = anxlong)
+summary(mod)
+
+# inpt dep
+deplong <- drinks_long %>%
+  filter(measure == "inpt_dep") %>%
+  filter(!is.na(value))
+
+mod <- lme(value ~ Relapsed*day, random = ~1|PID, data = deplong)
+summary(mod)
+
+# oupt pacs
+outpacs <- drinks_long %>%
+  filter(measure == "out_pacs") %>%
+  filter(!is.na(value))
+
+mod <- lme(value ~ Relapsed*week, random = ~1|PID, data = outpacs)
+summary(mod)
+
+# out anx
+outanx <- drinks_long %>%
+  filter(measure == "out_anx") %>%
+  filter(!is.na(value))
+
+mod <- lme(value ~ Relapsed*week, random = ~1|PID, data = outanx)
+summary(mod)
+
+# out dep
+outdep <- drinks_long %>%
+  filter(measure == "out_dep") %>%
+  filter(!is.na(value))
+
+mod <- lme(value ~ Relapsed*week, random = ~1|PID, data = outdep)
+summary(mod)
+```
+
+```{r}
+tlfb <- tlfb %>%
+  select(ID, contains("tlfb")) %>%
+  filter(ID %in% keeprs$id) 
+
+r <- drinks %>%
+  select(`Participant ID`, Relapsed) %>%
+  mutate(`Participant ID` = as.numeric(ifelse(`Participant ID` == "59a", 59, `Participant ID`)))
+
+tlfb <- left_join(tlfb, r, by = c(ID = "Participant ID"))
+
+dput(names(tlfb))
+
+svars <- c("TLFB_TotalDrinks", "TLFB_NoOfDrinkDays", "TLFB_NoOfNoneDrinkDays", 
+"TLFB_AvgDrinksPerDay", "TLFB_HeavyDrinkDays")
+
+hist(tlfb$TLFB_TotalDrinks) # right sk
+hist(tlfb$TLFB_NoOfDrinkDays) # left sk
+hist(tlfb$TLFB_NoOfNoneDrinkDays) # right
+hist(tlfb$TLFB_AvgDrinksPerDay) # right 
+hist(tlfb$TLFB_HeavyDrinkDays) # left
+
+nonnorms <- svars
+
+tl <- CreateTableOne(data = tlfb, vars = svars, strata = "Relapsed")
+t2 <- print(tl, noSpaces = T, smd = T, nonnormal = nonnorms)
+write.csv(t2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/alc_tlfb_tbl.csv")
+```
+
+## (On hold)
+
+long dataset better for creating summaries than working across columsn
+
+* after 4/8/24 meeting, this idea was abandoned in favor of simply reporting baseline values, tabulated in block above *
+
+```{r}
+drinks_longit_summ <- drinks_long %>%
+  group_by(PID, measure) %>%
+  reframe(average_over_time = mean(value, na.rm =T), Relapsed) %>%
+  distinct(PID, measure, .keep_all = T)
+
+drinks_longit_averages_over_time <- drinks_longit_summ %>%
+  pivot_wider(names_from = "measure", values_from = "average_over_time")
+dput(names(drinks_longit_averages_over_time))
+
+hist(drinks_longit_averages_over_time$ciwa) # right skewed
+hist(drinks_longit_averages_over_time$inpt_anx) # symmish but still right sk
+hist(drinks_longit_averages_over_time$inpt_dep) # symmish, right
+hist(drinks_longit_averages_over_time$inpt_pacs) # right sk
+hist(drinks_longit_averages_over_time$out_anx) # right sk
+hist(drinks_longit_averages_over_time$out_dep) # right sk
+hist(drinks_longit_averages_over_time$out_pacs) # right sk
+
+svars <- c("ciwa", "inpt_anx", "inpt_dep", "inpt_pacs", 
+"out_anx", "out_dep", "out_pacs")
+
+nonnorms <- c("ciwa", "inpt_anx", "inpt_dep", "inpt_pacs", 
+"out_anx", "out_dep", "out_pacs")
+
+longtbl <- CreateTableOne(drinks_longit_averages_over_time, vars = svars, strata = "Relapsed")
+longtbl2 <- print(longtbl, nonnormal = nonnorms, smd = T, noSpaces = T)
+
+write.csv(longtbl2, "C:/Users/hughesan/Documents/R-Hughes/actigraphy-plots/alc_longit_tbl.csv")
+```
+
+
